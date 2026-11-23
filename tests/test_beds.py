@@ -213,12 +213,18 @@ class TestAdminAndWhatsNew:
         page = user_client.get("/tools").data.decode()
         assert "Beds &amp; containers activity" in page and "Herb pot (Middle North)" in page
 
-    def test_draft_entries_never_count_as_seen(self, app, user_client, db):
-        import gardenpal.web as web  # noqa: F401
+    def test_beds_entry_shows_once_to_existing_users(self, app, user_client, db):
+        # A brand-new account is marked as having seen the newest entry, so it isn't shown.
         seen = db.one("SELECT whats_new_seen FROM users WHERE id = ?", (user_client.user["id"],))["whats_new_seen"]
-        assert seen == "2026-09-a", "signup should record the newest published entry, not a draft"
-        page = user_client.get("/").data.decode()
-        assert "Track the beds and containers" not in page, "draft entries must not be shown"
+        assert seen == "2026-11-a"
+        assert "Track the beds and containers" not in user_client.get("/").data.decode()
+
+        # Anyone who used the app while it was a draft was left at the previous entry: they get it once.
+        db.run("UPDATE users SET whats_new_seen = '2026-09-a' WHERE id = ?", (user_client.user["id"],))
+        assert "Track the beds and containers" in user_client.get("/").data.decode()
+        assert "Track the beds and containers" not in user_client.get("/").data.decode()
+        seen = db.one("SELECT whats_new_seen FROM users WHERE id = ?", (user_client.user["id"],))["whats_new_seen"]
+        assert seen == "2026-11-a"
 
 
 def add_ornamental(client, db, zone, name="Lavender", **extra):
