@@ -26,7 +26,25 @@ def fake_ai(monkeypatch):
 
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setitem(web._API_LIMITS, "chat", {"daily": 1000, "burst_secs": 0})
-    state = SimpleNamespace(script=[], calls=[])
+    # stream_chunks: the text pieces messages.stream() hands out (garden tips use it);
+    # stream_error: raised after those pieces, to simulate a failure mid-stream.
+    state = SimpleNamespace(script=[], calls=[], stream_calls=[], stream_chunks=[], stream_error=None)
+
+    class _Stream:
+        def __init__(self, kw):
+            self.kw = kw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        @property
+        def text_stream(self):
+            yield from state.stream_chunks
+            if state.stream_error:
+                raise state.stream_error
 
     class _Messages:
         def create(self, **kw):
@@ -34,6 +52,10 @@ def fake_ai(monkeypatch):
                 return reply("ok")
             state.calls.append({**kw, "messages": list(kw["messages"])})  # the app keeps appending to its list
             return state.script.pop(0) if state.script else reply("Done.")
+
+        def stream(self, **kw):
+            state.stream_calls.append(kw)
+            return _Stream(kw)
 
     class _Client:
         def __init__(self, *a, **k):
@@ -136,3 +158,200 @@ def test_toggle_button_still_works_the_same(user_client, db):
     row = db.one("SELECT never_water, never_fertilize, next_watering_date FROM garden_entries WHERE id = ?",
                  (entry["id"],))
     assert row == {"never_water": 1, "never_fertilize": 1, "next_watering_date": None}
+
+
+# ── Home-screen garden tips ──────────────────────────────────────────────────
+
+TIP_LINES = [
+    '{"title": "Mulch the garlic", "detail": "Add 4 inches of straw before the first hard freeze."}\n',
+    '{"title": "Pull spent tomatoes", "detail": "Compost the vines unless they had blight."}\n',
+]
+
+
+def tips_events(resp):
+    """The NDJSON lines of a streamed tips response, parsed."""
+    import json
+    return [json.loads(line) for line in resp.get_data(as_text=True).splitlines() if line.strip()]
+
+
+def stored_tips(db, user_id):
+    import json
+    raw = db.one("SELECT garden_tips FROM users WHERE id = ?", (user_id,))["garden_tips"]
+    return json.loads(raw) if raw else []
+
+
+class TestGardenTipsStreaming:
+    def test_streams_each_tip_then_the_saved_list(self, user_client, db, fake_ai):
+        make_entry(user_client, db, "Garlic")
+        # Split mid-line so the app has to join chunks before it can parse a tip.
+        fake_ai.stream_chunks = [TIP_LINES[0][:20], TIP_LINES[0][20:], TIP_LINES[1]]
+        resp = user_client.get("/api/garden-tips?stream=1")
+        assert resp.status_code == 200
+        assert resp.mimetype == "application/x-ndjson"
+        events = tips_events(resp)
+        assert [e["type"] for e in events] == ["tip", "tip", "done"]
+        assert events[0]["tip"]["title"] == "Mulch the garlic"
+        assert events[1]["tip"]["title"] == "Pull spent tomatoes"
+        assert events[0]["tip"]["generated_at"] == events[1]["tip"]["generated_at"]
+        done = events[-1]
+        assert [t["title"] for t in done["tips"]] == ["Mulch the garlic", "Pull spent tomatoes"]
+        assert [t["title"] for t in stored_tips(db, user_client.user["id"])] == ["Mulch the garlic", "Pull spent tomatoes"]
+        assert "Garlic" in fake_ai.stream_calls[0]["messages"][0]["content"]
+        assert db.one("SELECT 1 AS x FROM activity_log WHERE action = 'garden_tips_refresh'")
+
+        row = db.one("SELECT * FROM garden_tips_timing WHERE id = ?", (done["timing_id"],))
+        assert row["user_id"] == user_client.user["id"]
+        assert row["streamed"] == 1 and row["forced"] == 0 and row["tip_count"] == 2 and row["error"] is None
+        assert row["ai_first_ms"] is not None and row["ai_total_ms"] >= row["ai_first_ms"]
+        assert row["server_ms"] is not None and row["process_age_ms"] is not None
+
+    def test_fresh_tips_come_back_as_plain_json_without_calling_the_ai(self, user_client, db, fake_ai):
+        make_entry(user_client, db, "Garlic")
+        fake_ai.stream_chunks = list(TIP_LINES)
+        user_client.get("/api/garden-tips?stream=1").get_data()
+        resp = user_client.get("/api/garden-tips?stream=1")
+        assert resp.mimetype == "application/json"
+        assert len(resp.get_json()["tips"]) == 2
+        assert len(fake_ai.stream_calls) == 1
+        assert db.one("SELECT COUNT(*) AS n FROM garden_tips_timing")["n"] == 1
+
+    def test_refresh_adds_a_new_batch_in_front(self, user_client, db, fake_ai):
+        make_entry(user_client, db, "Garlic")
+        fake_ai.stream_chunks = list(TIP_LINES)
+        user_client.get("/api/garden-tips?stream=1").get_data()
+        fake_ai.stream_chunks = ['{"title": "Plant cover crop", "detail": "Sow crimson clover."}\n']
+        events = tips_events(user_client.get("/api/garden-tips?stream=1&refresh=1"))
+        assert [t["title"] for t in events[-1]["tips"]] == ["Plant cover crop", "Mulch the garlic", "Pull spent tomatoes"]
+        # The model is told what it already suggested, so it doesn't repeat itself.
+        assert "Mulch the garlic" in fake_ai.stream_calls[1]["messages"][0]["content"]
+        assert db.one("SELECT forced FROM garden_tips_timing ORDER BY id DESC LIMIT 1")["forced"] == 1
+
+    def test_without_stream_flag_returns_json(self, user_client, db, fake_ai):
+        """Older pages still open in someone's browser keep working."""
+        make_entry(user_client, db, "Garlic")
+        fake_ai.stream_chunks = list(TIP_LINES)
+        resp = user_client.get("/api/garden-tips")
+        assert resp.mimetype == "application/json"
+        assert [t["title"] for t in resp.get_json()["tips"]] == ["Mulch the garlic", "Pull spent tomatoes"]
+        assert db.one("SELECT streamed FROM garden_tips_timing")["streamed"] == 0
+
+    def test_accepts_a_json_array_if_the_model_ignores_the_line_format(self, user_client, db, fake_ai):
+        make_entry(user_client, db, "Garlic")
+        fake_ai.stream_chunks = ['```json\n[{"title": "A", "detail": "a"},', ' {"title": "B", "detail": "b"}]\n```']
+        events = tips_events(user_client.get("/api/garden-tips?stream=1"))
+        assert [t["title"] for t in events[-1]["tips"]] == ["A", "B"]
+
+    def test_accepts_a_one_line_json_array(self, user_client, db, fake_ai):
+        make_entry(user_client, db, "Garlic")
+        fake_ai.stream_chunks = ['[{"title": "A", "detail": "a"}, {"title": "B", "detail": "b"}]']
+        events = tips_events(user_client.get("/api/garden-tips?stream=1"))
+        assert [t["title"] for t in events[-1]["tips"]] == ["A", "B"]
+
+    def test_failure_keeps_earlier_tips_and_records_the_error(self, user_client, db, fake_ai):
+        make_entry(user_client, db, "Garlic")
+        fake_ai.stream_chunks = list(TIP_LINES)
+        user_client.get("/api/garden-tips?stream=1").get_data()
+        fake_ai.stream_chunks = []
+        fake_ai.stream_error = RuntimeError("overloaded")
+        events = tips_events(user_client.get("/api/garden-tips?stream=1&refresh=1"))
+        assert [e["type"] for e in events] == ["done"]
+        assert events[0]["gen_error"] == "overloaded"
+        assert [t["title"] for t in events[0]["tips"]] == ["Mulch the garlic", "Pull spent tomatoes"]
+        assert len(stored_tips(db, user_client.user["id"])) == 2
+        row = db.one("SELECT * FROM garden_tips_timing ORDER BY id DESC LIMIT 1")
+        assert row["error"] == "overloaded" and row["tip_count"] == 0
+
+    def test_tips_written_before_a_failure_are_kept(self, user_client, db, fake_ai):
+        make_entry(user_client, db, "Garlic")
+        fake_ai.stream_chunks = [TIP_LINES[0]]
+        fake_ai.stream_error = RuntimeError("connection reset")
+        events = tips_events(user_client.get("/api/garden-tips?stream=1"))
+        assert [e["type"] for e in events] == ["tip", "done"]
+        assert [t["title"] for t in stored_tips(db, user_client.user["id"])] == ["Mulch the garlic"]
+
+    def test_no_plants_means_no_ai_call(self, user_client, db, fake_ai):
+        resp = user_client.get("/api/garden-tips?stream=1")
+        assert resp.get_json() == {"tips": []}
+        assert not fake_ai.stream_calls
+
+    def test_not_configured_returns_empty_json(self, user_client, db):
+        make_entry(user_client, db, "Garlic")
+        resp = user_client.get("/api/garden-tips?stream=1")
+        assert resp.get_json() == {"tips": []}
+
+    def test_requires_login(self, client):
+        assert client.get("/api/garden-tips?stream=1").status_code in (302, 401)
+
+
+class TestGardenTipsTiming:
+    def _refresh(self, user_client, db, fake_ai):
+        make_entry(user_client, db, "Garlic")
+        fake_ai.stream_chunks = list(TIP_LINES)
+        return tips_events(user_client.get("/api/garden-tips?stream=1"))[-1]["timing_id"]
+
+    def test_browser_reports_its_wait(self, user_client, db, fake_ai):
+        timing_id = self._refresh(user_client, db, fake_ai)
+        resp = user_client.post("/api/garden-tips/timing", json={"id": timing_id, "first_ms": 2100, "total_ms": 5400})
+        assert resp.status_code == 200
+        row = db.one("SELECT * FROM garden_tips_timing WHERE id = ?", (timing_id,))
+        assert (row["client_first_ms"], row["client_total_ms"]) == (2100, 5400)
+
+    def test_only_reported_once(self, user_client, db, fake_ai):
+        timing_id = self._refresh(user_client, db, fake_ai)
+        user_client.post("/api/garden-tips/timing", json={"id": timing_id, "first_ms": 2100, "total_ms": 5400})
+        user_client.post("/api/garden-tips/timing", json={"id": timing_id, "first_ms": 1, "total_ms": 1})
+        row = db.one("SELECT * FROM garden_tips_timing WHERE id = ?", (timing_id,))
+        assert row["client_total_ms"] == 5400
+
+    def test_rejects_bad_input(self, user_client, db, fake_ai):
+        timing_id = self._refresh(user_client, db, fake_ai)
+        assert user_client.post("/api/garden-tips/timing", json={"id": "x"}).status_code == 400
+        assert user_client.post("/api/garden-tips/timing", data="not json").status_code == 400
+        user_client.post("/api/garden-tips/timing", json={"id": timing_id, "first_ms": -5, "total_ms": "soon"})
+        row = db.one("SELECT * FROM garden_tips_timing WHERE id = ?", (timing_id,))
+        assert row["client_first_ms"] is None and row["client_total_ms"] is None
+
+    def test_cannot_change_another_users_timing(self, app, user_client, db, fake_ai):
+        timing_id = self._refresh(user_client, db, fake_ai)
+        other = app.test_client()
+        signup(other, "neighbour")
+        other.post("/api/garden-tips/timing", json={"id": timing_id, "first_ms": 1, "total_ms": 2})
+        row = db.one("SELECT * FROM garden_tips_timing WHERE id = ?", (timing_id,))
+        assert row["client_total_ms"] is None
+
+    def test_other_user_never_sees_my_tips(self, app, user_client, db, fake_ai):
+        self._refresh(user_client, db, fake_ai)
+        other = app.test_client()
+        signup(other, "neighbour")
+        assert other.get("/api/garden-tips?stream=1").get_json() == {"tips": []}
+
+    def test_admin_panel_shows_timings_and_streaming_verdict(self, user_client, db, fake_ai):
+        db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
+        make_entry(user_client, db, "Garlic")
+        fake_ai.stream_chunks = list(TIP_LINES)
+        user_client.get("/api/garden-tips?stream=1").get_data()
+        # Two more refreshes where the server wrote tips 3s apart and the phone saw them 3s apart.
+        for _ in range(2):
+            db.run(
+                "INSERT INTO garden_tips_timing (user_id, logged_at, streamed, ai_first_ms, ai_total_ms,"
+                " client_first_ms, client_total_ms, tip_count) VALUES (?, '2026-11-28T10:00:00', 1, 2000, 5000, 2400, 5300, 3)",
+                (user_client.user["id"],),
+            )
+        page = user_client.get("/tools").data.decode()
+        assert "Garden tips timing" in page
+        assert "Phone 2.4s / 5.3s" in page
+        assert "Streaming is working" in page
+
+    def test_admin_panel_flags_buffered_streaming(self, user_client, db):
+        db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
+        for _ in range(2):
+            db.run(
+                "INSERT INTO garden_tips_timing (user_id, logged_at, streamed, ai_first_ms, ai_total_ms,"
+                " client_first_ms, client_total_ms, tip_count) VALUES (?, '2026-11-28T10:00:00', 1, 2000, 5000, 5300, 5350, 3)",
+                (user_client.user["id"],),
+            )
+        assert "Streaming looks buffered" in user_client.get("/tools").data.decode()
+
+    def test_non_admin_does_not_see_the_panel(self, user_client, db, fake_ai):
+        self._refresh(user_client, db, fake_ai)
+        assert "Garden tips timing" not in user_client.get("/tools").data.decode()

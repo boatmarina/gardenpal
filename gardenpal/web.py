@@ -6,6 +6,7 @@ import json
 import os
 import secrets
 import ssl
+import time as _time
 import uuid
 from datetime import date, datetime, timedelta
 from functools import wraps
@@ -14,12 +15,15 @@ from urllib.parse import urlparse
 
 import pg8000
 import requests
-from flask import Flask, Response, flash, g, jsonify, make_response, redirect, render_template, request, send_from_directory, session, url_for
+from flask import Flask, Response, flash, g, jsonify, make_response, redirect, render_template, request, send_from_directory, session, stream_with_context, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 from gardenpal.plant_lookup import extract_plant_name_from_label_image, extract_plant_name_from_text, extract_text_from_image, fetch_photos_for_suggestion, generate_plant_suggestion, generate_plant_suggestions_batch, identify_plant_from_image, lookup_plant_details, lookup_plant_image, lookup_plant_photos, resolve_scientific_name
 from gardenpal.fertilization_logic import compute_next_fertilization_date as _compute_fert_date, is_planned_stale as _is_planned_stale_fn, note_implies_not_needed as _note_implies_not_needed_fn, parse_ai_fertilization_response as _parse_ai_fert_response, resolve_effective_fert_date as _resolve_eff_fert_date
+
+# When this server process started, so slow tip refreshes on a cold start can be told apart.
+_PROCESS_STARTED = _time.monotonic()
 
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp"}
 DEFAULT_CATEGORIES = ["Love this", "Front porch", "Backyard", "Wishlist", "Pollinator friendly"]
@@ -2623,6 +2627,41 @@ self.addEventListener('fetch', function(e) {
     def settings_redirect():
         return redirect(url_for("tools"))
 
+    def _tips_timing_summary(rows):
+        """Medians over recent successful tip refreshes, and whether streaming reaches
+        the browser: if it does, the first tip shows up well before the last."""
+        def _median(vals):
+            vals = sorted(v for v in vals if v is not None)
+            if not vals:
+                return None
+            mid = len(vals) // 2
+            return vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) // 2
+
+        ok = [r for r in rows if r["tip_count"] and not r["error"]]
+        if not ok:
+            return None
+        summary = {
+            "count": len(ok),
+            "client_first_ms": _median(r["client_first_ms"] for r in ok),
+            "client_total_ms": _median(r["client_total_ms"] for r in ok),
+            "ai_first_ms": _median(r["ai_first_ms"] for r in ok),
+            "ai_total_ms": _median(r["ai_total_ms"] for r in ok),
+            "streaming": None,
+        }
+        # Streaming verdict: compare the server's gap between the first and last tip
+        # with the gap the browser saw. A buffered response collapses the browser's gap.
+        pairs = [
+            (r["ai_total_ms"] - r["ai_first_ms"], r["client_total_ms"] - r["client_first_ms"])
+            for r in ok
+            if r["streamed"] and None not in (r["ai_first_ms"], r["ai_total_ms"], r["client_first_ms"], r["client_total_ms"])
+            and r["ai_total_ms"] - r["ai_first_ms"] >= 1000
+        ]
+        if len(pairs) >= 2:
+            server_gap = _median(p[0] for p in pairs)
+            client_gap = _median(p[1] for p in pairs)
+            summary["streaming"] = "working" if client_gap >= server_gap * 0.5 else "buffered"
+        return summary
+
     def _log_activity(db, user_id, action, item_name):
         db.execute(
             "INSERT INTO activity_log (user_id, action, item_name, logged_at) VALUES (?, ?, ?, ?)",
@@ -3355,6 +3394,11 @@ self.addEventListener('fetch', function(e) {
                 " WHERE al.action IN ('bed_added', 'bed_updated', 'bed_note_added', 'bed_merged')"
                 " ORDER BY al.logged_at DESC LIMIT 200"
             ).fetchall()
+            tips_timing = db.execute(
+                "SELECT t.*, u.username FROM garden_tips_timing t JOIN users u ON u.id = t.user_id"
+                " ORDER BY t.id DESC LIMIT 100"
+            ).fetchall()
+            tips_timing_summary = _tips_timing_summary(tips_timing)
         else:
             ai_chat_entries = []
             suggestion_adds = []
@@ -3362,6 +3406,8 @@ self.addEventListener('fetch', function(e) {
             care_activity = []
             diary_activity = []
             bed_activity = []
+            tips_timing = []
+            tips_timing_summary = None
         uid = g.user["id"]
         share_rows = db.execute(
             "SELECT gs.id, gs.confirmed, gs.requested_by, u.username AS partner_name "
@@ -3380,6 +3426,8 @@ self.addEventListener('fetch', function(e) {
                                care_activity=care_activity,
                                diary_activity=diary_activity,
                                bed_activity=bed_activity,
+                               tips_timing=tips_timing,
+                               tips_timing_summary=tips_timing_summary,
                                ai_chat_entries=ai_chat_entries,
                                suggestion_adds=suggestion_adds,
                                garden_shares=garden_shares,
@@ -6034,14 +6082,14 @@ self.addEventListener('fetch', function(e) {
 
     # ── Garden Tips ─────────────────────────────────────────────────────────
 
-    def _generate_garden_tips(db, user_id, user_location, today_str, existing_tips=None):
-        """Generate 2-4 timely, actionable garden tips and return JSON string."""
+    def _garden_tips_prompt(db, user_id, user_location, today_str, existing_tips=None):
+        """The prompt for a new batch of tips, or None when tips can't be made
+        (no API key, or nothing planted yet)."""
         try:
-            import anthropic as _anthropic
+            import anthropic as _anthropic  # noqa: F401
         except ImportError:
             return None
-        api_key = os.environ.get("ANTHROPIC_API_KEY")
-        if not api_key:
+        if not os.environ.get("ANTHROPIC_API_KEY"):
             return None
 
         ids = _shared_user_ids(db, user_id)
@@ -6071,7 +6119,7 @@ self.addEventListener('fetch', function(e) {
         ).fetchall()
 
         if not entries and not lib_plants:
-            return None  # Nothing to tip on — don't cache
+            return None  # nothing to tip on
 
         edible_lines = []
         for e in entries:
@@ -6099,7 +6147,7 @@ self.addEventListener('fetch', function(e) {
                     + "\n".join(f"  - {tl}" for tl in titles[:20])
                 )
 
-        prompt = (
+        return (
             f"Today is {today_str}. Location: {user_location or 'Pacific Northwest, USA'}.\n\n"
             f"This gardener is actively growing:\n{plants_block}"
             f"{already_seen}\n\n"
@@ -6109,108 +6157,257 @@ self.addEventListener('fetch', function(e) {
             "Be specific to the plants listed and the time of year. "
             "You MUST return at least 2 tips — if you can't think of highly specific ones, give the most useful seasonal advice for these plants. "
             "Each tip: a short title (≤15 words) and one concrete detail sentence. "
-            "Return ONLY a JSON array: [{\"title\": \"...\", \"detail\": \"...\"}, ...]. No markdown, no explanation."
+            "Write each tip as one JSON object on its own line, like this:\n"
+            "{\"title\": \"...\", \"detail\": \"...\"}\n"
+            "{\"title\": \"...\", \"detail\": \"...\"}\n"
+            "No array brackets, no markdown, no explanation."
         )
 
-        client = _anthropic.Anthropic(api_key=api_key)
-        resp = client.messages.create(
+    def _parse_tip_line(line):
+        """One tip from a line of model output, or None. Tolerates the model wrapping
+        its lines in a JSON array or code fence anyway."""
+        line = line.strip()
+        if line.startswith("["):
+            line = line[1:].strip()
+        if line.endswith("]"):
+            line = line[:-1].strip()
+        line = line.rstrip(",").strip()
+        if not line.startswith("{"):
+            return None
+        try:
+            tip = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(tip, dict) or not str(tip.get("title") or "").strip():
+            return None
+        return {"title": str(tip["title"]).strip(), "detail": str(tip.get("detail") or "").strip()}
+
+    def _stream_garden_tips(prompt, timing):
+        """Yield each tip as soon as the model finishes writing its line.
+        Records ai_first_ms and ai_total_ms in `timing`."""
+        import anthropic as _anthropic
+        client = _anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+        started = _time.monotonic()
+        buf, raw, yielded = "", "", 0
+
+        def _tip_out(tip):
+            if "ai_first_ms" not in timing:
+                timing["ai_first_ms"] = int((_time.monotonic() - started) * 1000)
+            return tip
+
+        with client.messages.stream(
             model="claude-sonnet-5-5",
             max_tokens=600,
             messages=[{"role": "user", "content": prompt}],
+        ) as stream:
+            for text in stream.text_stream:
+                raw += text
+                buf += text
+                while "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    tip = _parse_tip_line(line)
+                    if tip:
+                        yielded += 1
+                        yield _tip_out(tip)
+        tip = _parse_tip_line(buf)
+        if tip:
+            yielded += 1
+            yield _tip_out(tip)
+        if not yielded:
+            # Fallback: the model returned a JSON array on a single line.
+            body = raw.strip()
+            if body.startswith("```"):
+                body = body.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+            try:
+                arr = json.loads(body)
+            except ValueError:
+                arr = []
+            for item in arr if isinstance(arr, list) else []:
+                tip = _parse_tip_line(json.dumps(item)) if isinstance(item, dict) else None
+                if tip:
+                    yield _tip_out(tip)
+        timing["ai_total_ms"] = int((_time.monotonic() - started) * 1000)
+
+    def _load_tip_history(db, user_id):
+        """Tips from the last 30 days, newest first (max 40)."""
+        from datetime import timezone
+        row = db.execute("SELECT garden_tips FROM users WHERE id = ?", (user_id,)).fetchone()
+        history = []
+        if row and row["garden_tips"]:
+            try:
+                history = json.loads(row["garden_tips"])
+            except Exception:
+                history = []
+            if not isinstance(history, list):
+                history = []
+        cutoff = datetime.now(timezone.utc) - timedelta(days=30)
+        pruned = []
+        for t in history:
+            ts_str = t.get("generated_at", "") if isinstance(t, dict) else ""
+            if not ts_str:
+                continue  # drop old-format tips without a timestamp
+            try:
+                ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                if ts >= cutoff:
+                    pruned.append(t)
+            except Exception:
+                pass  # drop unparseable entries
+        return pruned[:40]
+
+    def _tips_are_fresh(history):
+        """True when the newest tip is under 6 hours old."""
+        from datetime import timezone
+        if not history:
+            return False
+        try:
+            newest = datetime.fromisoformat(history[0]["generated_at"].replace("Z", "+00:00"))
+            if newest.tzinfo is None:
+                newest = newest.replace(tzinfo=timezone.utc)
+            return (datetime.now(timezone.utc) - newest).total_seconds() < 21600
+        except Exception:
+            return False
+
+    def _record_tips_timing(db, user_id, timing):
+        """Store one refresh's timings for the admin view; returns the row id."""
+        try:
+            row = db.execute(
+                "INSERT INTO garden_tips_timing (user_id, logged_at, forced, streamed, process_age_ms,"
+                " prep_ms, ai_first_ms, ai_total_ms, server_ms, tip_count, error)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                (user_id, datetime.utcnow().isoformat(timespec="seconds"),
+                 1 if timing.get("forced") else 0, 1 if timing.get("streamed") else 0,
+                 timing.get("process_age_ms"), timing.get("prep_ms"), timing.get("ai_first_ms"),
+                 timing.get("ai_total_ms"), timing.get("server_ms"), timing.get("tip_count", 0),
+                 (timing.get("error") or None) and str(timing["error"])[:500]),
+            ).fetchone()
+            db.commit()
+            return row["id"]
+        except Exception:
+            db.rollback()
+            return None
+
+    def _save_new_tips(db, user_id, history, new_tips, now_iso):
+        """Put a new batch at the front of the history and store it."""
+        history = new_tips + history
+        db.execute(
+            "UPDATE users SET garden_tips = ?, garden_tips_generated_at = ? WHERE id = ?",
+            (json.dumps(history), now_iso, user_id),
         )
-        raw = (resp.content[0].text or "").strip()
-        # strip markdown code fences if present
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
-        tips = json.loads(raw)
-        if not isinstance(tips, list):
-            tips = []
-        return json.dumps(tips)
+        _log_activity(db, user_id, "garden_tips_refresh", "")
+        db.commit()
+        return history
 
     @app.route("/api/garden-tips")
     @login_required
     def garden_tips():
+        """Tips for the home screen. A new batch is written when the newest is over
+        6 hours old, or on ?refresh=1. With ?stream=1 a new batch arrives as
+        newline-delimited JSON: one {"type": "tip"} line per tip as the model writes it,
+        then {"type": "done", "tips": [...full history...]}."""
+        request_started = _time.monotonic()
         try:
-            from datetime import timezone
             db = get_db()
             user_id = g.user["id"]
-            user_location = (g.user.get("location") or "").strip()
-            today_str = _local_today()
             force = request.args.get("refresh") == "1"
-            thirty_days_ago = datetime.now(timezone.utc) - timedelta(days=30)
-
-            row = db.execute(
-                "SELECT garden_tips FROM users WHERE id = ?", (user_id,)
-            ).fetchone()
-            existing_json = row["garden_tips"] if row else None
-
-            # Parse accumulated history; migrate tips from old format (no generated_at)
-            history = []
-            if existing_json:
-                try:
-                    history = json.loads(existing_json)
-                    if not isinstance(history, list):
-                        history = []
-                except Exception:
-                    history = []
-
-            # Prune tips older than 30 days, drop old-format entries, cap at 40
-            pruned = []
-            for t in history:
-                ts_str = t.get("generated_at", "")
-                if not ts_str:
-                    continue  # drop old-format tips without a timestamp
-                try:
-                    ts = datetime.fromisoformat(ts_str.replace("Z", "+00:00"))
-                    if ts.tzinfo is None:
-                        ts = ts.replace(tzinfo=timezone.utc)
-                    if ts >= thirty_days_ago:
-                        pruned.append(t)
-                except Exception:
-                    pass  # drop unparseable entries
-            history = pruned[:40]
-
-            # Check staleness: is the newest tip < 6 hours old?
-            stale = True
-            if history and not force:
-                try:
-                    newest_ts = datetime.fromisoformat(
-                        history[0]["generated_at"].replace("Z", "+00:00")
-                    )
-                    if newest_ts.tzinfo is None:
-                        newest_ts = newest_ts.replace(tzinfo=timezone.utc)
-                    if (datetime.now(timezone.utc) - newest_ts).total_seconds() < 21600:
-                        stale = False
-                except Exception:
-                    pass
-
-            gen_error = None
-            if stale:
-                try:
-                    result = _generate_garden_tips(db, user_id, user_location, today_str, existing_tips=history)
-                except Exception as e:
-                    result = None
-                    gen_error = str(e)
-                if result is not None:
-                    new_tips = json.loads(result) if result else []
-                    if new_tips:
-                        now_iso = datetime.utcnow().isoformat() + "Z"
-                        stamped = [{**t, "generated_at": now_iso} for t in new_tips]
-                        history = stamped + history
-                        db.execute(
-                            "UPDATE users SET garden_tips = ?, garden_tips_generated_at = ? WHERE id = ?",
-                            (json.dumps(history), now_iso, user_id),
-                        )
-                        db.commit()
-                        _log_activity(db, user_id, "garden_tips_refresh", "")
-                        db.commit()
-
-            resp = {"tips": history}
-            if gen_error:
-                resp["gen_error"] = gen_error
-            return jsonify(**resp)
+            history = _load_tip_history(db, user_id)
+            if not force and _tips_are_fresh(history):
+                return jsonify(tips=history)
+            prompt = _garden_tips_prompt(db, user_id, (g.user.get("location") or "").strip(),
+                                         _local_today(), existing_tips=history)
+            if prompt is None:
+                return jsonify(tips=history)
         except Exception as exc:
             return jsonify(tips=[], error=str(exc)), 200
+
+        timing = {
+            "forced": force,
+            "streamed": request.args.get("stream") == "1",
+            "process_age_ms": int((request_started - _PROCESS_STARTED) * 1000),
+            "prep_ms": int((_time.monotonic() - request_started) * 1000),
+        }
+        now_iso = datetime.utcnow().isoformat() + "Z"
+
+        def _run(save_db=None):
+            """Yield ("tip", tip) for each new tip, then ("done", payload). Without
+            save_db it opens its own connection: the request's one is closed by the
+            time a streamed response finishes."""
+            new_tips, error = [], None
+            try:
+                for tip in _stream_garden_tips(prompt, timing):
+                    tip = {**tip, "generated_at": now_iso}
+                    new_tips.append(tip)
+                    yield "tip", tip
+            except Exception as exc:
+                error = str(exc)
+            done = {"tips": history}
+            own_db = save_db is None
+            try:
+                sdb = _connect(app.config["DATABASE_URL"]) if own_db else save_db
+            except Exception as exc:
+                yield "done", {**done, "gen_error": error or str(exc)}
+                return
+            try:
+                try:
+                    if new_tips:
+                        done["tips"] = _save_new_tips(sdb, user_id, history, new_tips, now_iso)
+                except Exception as exc:
+                    sdb.rollback()
+                    error = error or str(exc)
+                timing.update(tip_count=len(new_tips), error=error,
+                              server_ms=int((_time.monotonic() - request_started) * 1000))
+                done["timing_id"] = _record_tips_timing(sdb, user_id, timing)
+            finally:
+                if own_db:
+                    sdb.close()
+            if error:
+                done["gen_error"] = error
+            yield "done", done
+
+        if not timing["streamed"]:
+            result = {}
+            for kind, payload in _run(db):
+                if kind == "done":
+                    result = payload
+            return jsonify(**result)
+
+        def _ndjson():
+            for kind, payload in _run():
+                line = {"type": "tip", "tip": payload} if kind == "tip" else {"type": "done", **payload}
+                yield json.dumps(line) + "\n"
+
+        return Response(
+            stream_with_context(_ndjson()),
+            mimetype="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
+    @app.route("/api/garden-tips/timing", methods=["POST"])
+    @login_required
+    def garden_tips_timing():
+        """The browser reports how long it waited for the first tip and the whole batch."""
+        data = request.get_json(silent=True, force=True) or {}
+
+        def _ms(v):
+            try:
+                v = int(v)
+            except (TypeError, ValueError):
+                return None
+            return v if 0 <= v <= 600000 else None
+
+        try:
+            timing_id = int(data.get("id"))
+        except (TypeError, ValueError):
+            return jsonify(ok=False), 400
+        db = get_db()
+        db.execute(
+            "UPDATE garden_tips_timing SET client_first_ms = ?, client_total_ms = ?"
+            " WHERE id = ? AND user_id = ? AND client_total_ms IS NULL",
+            (_ms(data.get("first_ms")), _ms(data.get("total_ms")), timing_id, g.user["id"]),
+        )
+        db.commit()
+        return jsonify(ok=True)
 
     # ── Garden API (token-authenticated) ────────────────────────────────────
 
@@ -8759,6 +8956,26 @@ def init_db():
         )
         # Where in its bed an edible sits ("north end", "by the trellis").
         db.execute("ALTER TABLE garden_entries ADD COLUMN IF NOT EXISTS bed_spot TEXT")
+        # How long each home-screen tip refresh took, for the admin view.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS garden_tips_timing (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                logged_at TEXT NOT NULL,
+                forced INTEGER NOT NULL DEFAULT 0,
+                streamed INTEGER NOT NULL DEFAULT 0,
+                process_age_ms INTEGER,
+                prep_ms INTEGER,
+                ai_first_ms INTEGER,
+                ai_total_ms INTEGER,
+                server_ms INTEGER,
+                client_first_ms INTEGER,
+                client_total_ms INTEGER,
+                tip_count INTEGER NOT NULL DEFAULT 0,
+                error TEXT
+            )
+        """)
+        db.execute("ALTER TABLE garden_tips_timing ENABLE ROW LEVEL SECURITY")
         # auto_created = the bed row was made from an edible's location name, not added on purpose.
         # Only those are removed automatically once they are empty and have no details.
         has_flag = db.execute(

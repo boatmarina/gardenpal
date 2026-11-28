@@ -407,6 +407,74 @@
     </section>
     {% endif %}
 
+    {% if tips_timing is defined %}
+    {% macro secs(ms) %}{% if ms is none %}–{% else %}{{ '%.1f' % (ms / 1000) }}s{% endif %}{% endmacro %}
+    <section class="panel" style="margin-bottom:16px" id="admin-tips-timing">
+      <h2 style="margin-bottom:4px">Garden tips timing</h2>
+      <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
+        How long each new batch of home-screen tips took — last 100 refreshes. “Phone” is what the
+        person waited for: the first tip, then the whole batch. “AI” is the same, measured on the server.
+      </p>
+      {% if tips_timing_summary %}
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px">
+        <div style="padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+          <div style="font-size:0.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Median first tip</div>
+          <div style="font-size:1rem;font-weight:700" data-stat="first">{{ secs(tips_timing_summary.client_first_ms) }}</div>
+          <div style="font-size:0.7rem;color:var(--muted)">AI {{ secs(tips_timing_summary.ai_first_ms) }}</div>
+        </div>
+        <div style="padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+          <div style="font-size:0.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Median all tips</div>
+          <div style="font-size:1rem;font-weight:700" data-stat="total">{{ secs(tips_timing_summary.client_total_ms) }}</div>
+          <div style="font-size:0.7rem;color:var(--muted)">AI {{ secs(tips_timing_summary.ai_total_ms) }}</div>
+        </div>
+      </div>
+      <p style="font-size:0.78rem;margin-bottom:12px" data-stat="streaming">
+        {% if tips_timing_summary.streaming == 'working' %}
+          <strong style="color:#2E7D32">Streaming is working</strong> — tips reach the phone one at a time.
+        {% elif tips_timing_summary.streaming == 'buffered' %}
+          <strong style="color:#B71C1C">Streaming looks buffered</strong> — the server writes tips one at a time, but they reach the phone all at once.
+        {% else %}
+          Not enough refreshes yet to tell whether streaming reaches the phone.
+        {% endif %}
+      </p>
+      {% endif %}
+      {% if tips_timing %}
+        <div style="max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+          {% for row in tips_timing %}
+          <div style="padding:7px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+            <div style="display:flex;align-items:center;gap:6px">
+              {% if row.error %}
+              <span title="{{ row.error }}" style="font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#FFEBEE;color:#B71C1C;border:1px solid #EF9A9A;white-space:nowrap;flex-shrink:0">failed</span>
+              {% elif row.forced %}
+              <span style="font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#E3F2FD;color:#1565C0;border:1px solid #90CAF9;white-space:nowrap;flex-shrink:0">↻ tapped</span>
+              {% else %}
+              <span style="font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#E8F5E9;color:#2E7D32;border:1px solid #A5D6A7;white-space:nowrap;flex-shrink:0">auto</span>
+              {% endif %}
+              {% if row.process_age_ms is not none and row.process_age_ms < 10000 %}
+              <span title="The server had just started" style="font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#FFF8E1;color:#8D6E00;border:1px solid #FFE082;white-space:nowrap;flex-shrink:0">cold start</span>
+              {% endif %}
+              <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;margin-left:auto">
+                <span style="font-size:0.72rem;color:var(--muted);font-weight:600">{{ row.username }}</span>
+                <span style="font-size:0.72rem;color:var(--muted)">{{ row.logged_at[5:16].replace('T', ' ') }}</span>
+              </div>
+            </div>
+            <div style="font-size:0.76rem;margin-top:4px">
+              {% if row.error %}
+              <span style="color:var(--muted)">{{ row.error[:120] }}</span>
+              {% else %}
+              Phone {{ secs(row.client_first_ms) }} / {{ secs(row.client_total_ms) }}
+              <span style="color:var(--muted)">· AI {{ secs(row.ai_first_ms) }} / {{ secs(row.ai_total_ms) }} · {{ row.tip_count }} tips</span>
+              {% endif %}
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p style="font-size:0.83rem;color:var(--muted);text-align:center;padding:16px 0">No tip refreshes timed yet.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
     {% if perenual_log is defined %}
     <section class="panel" style="margin-bottom:16px">
       <h2 style="margin-bottom:4px">Perenual usage log</h2>

@@ -1336,28 +1336,107 @@ function loadTips(forceRefresh) {
   }
   if (icon) { icon.style.opacity = '0.4'; icon.style.pointerEvents = 'none'; }
 
-  fetch('/api/garden-tips' + (forceRefresh ? '?refresh=1' : ''))
-    .then(function(r) { return r.json(); })
-    .then(function(data) {
-      loading.hidden = true;
-      _showRefreshing(false);
-      if (icon) { icon.style.opacity = ''; icon.style.pointerEvents = ''; }
-      if (data.gen_error) console.warn('[GardenTips] gen error:', data.gen_error);
-      if (data.error)     console.warn('[GardenTips] error:', data.error);
-      var tips = data.tips || [];
-      if (!tips.length) { if (!hasTips) section.style.display = 'none'; return; }
-      _tips   = tips;
-      _tipIdx = 0;
-      _saveTipsCache(tips);
-      _renderTip();
-      section.style.display = '';
-      tipsLoaded = true;
+  var started = Date.now();
+  var firstMs = null;
+  var earlier = _tips.slice();   /* what was showing before this refresh */
+  var fresh   = [];              /* new tips received so far */
+  var finished = false;
+
+  function settle() {
+    loading.hidden = true;
+    _showRefreshing(false);
+    if (icon) { icon.style.opacity = ''; icon.style.pointerEvents = ''; }
+  }
+
+  /* A new tip arrived: show it straight away, in front of the earlier ones. */
+  function onTip(tip) {
+    if (firstMs === null) firstMs = Date.now() - started;
+    var onFresh = fresh.length && _tipIdx < fresh.length;
+    fresh.push(tip);
+    var wasEmpty = !_tips.length;
+    _tips = fresh.concat(earlier);
+    if (fresh.length === 1) {
+      _tipIdx = 0;                       /* jump to the first new tip */
+    } else if (!onFresh) {
+      _tipIdx += 1;                      /* keep the reader on the tip they were reading */
+    }
+    loading.hidden = true;
+    section.style.display = '';
+    _renderTip();
+    if (wasEmpty) content.hidden = false;
+  }
+
+  /* The full, saved list. */
+  function onDone(data) {
+    if (finished) return;
+    finished = true;
+    settle();
+    if (data.gen_error) console.warn('[GardenTips] gen error:', data.gen_error);
+    if (data.error)     console.warn('[GardenTips] error:', data.error);
+    var tips = data.tips || [];
+    if (!tips.length) { if (!_tips.length) section.style.display = 'none'; return; }
+    _tips   = tips;
+    _tipIdx = Math.min(_tipIdx, tips.length - 1);
+    if (!fresh.length) _tipIdx = 0;
+    _saveTipsCache(tips);
+    _renderTip();
+    section.style.display = '';
+    tipsLoaded = true;
+    if (data.timing_id) {
+      try {
+        fetch('/api/garden-tips/timing', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({id: data.timing_id, first_ms: firstMs, total_ms: Date.now() - started}),
+          keepalive: true,
+        }).catch(function() {});
+      } catch(e) {}
+    }
+  }
+
+  function onLine(line) {
+    line = line.trim();
+    if (!line) return;
+    var ev;
+    try { ev = JSON.parse(line); } catch(e) { return; }
+    if (ev.type === 'tip' && ev.tip) onTip(ev.tip);
+    else if (ev.type === 'done') onDone(ev);
+  }
+
+  fetch('/api/garden-tips?stream=1' + (forceRefresh ? '&refresh=1' : ''))
+    .then(function(r) {
+      var type = r.headers.get('Content-Type') || '';
+      /* Tips were fresh (or couldn't be made): a plain JSON answer. */
+      if (type.indexOf('ndjson') === -1) return r.json().then(onDone);
+      /* No streaming reader in this browser: read it all, then show it. */
+      if (!r.body || !r.body.getReader) {
+        return r.text().then(function(text) { text.split('\n').forEach(onLine); });
+      }
+      var reader  = r.body.getReader();
+      var decoder = new TextDecoder();
+      var buf = '';
+      function pump() {
+        return reader.read().then(function(chunk) {
+          if (chunk.done) { buf += decoder.decode(); onLine(buf); return; }
+          buf += decoder.decode(chunk.value, {stream: true});
+          var nl;
+          while ((nl = buf.indexOf('\n')) !== -1) {
+            onLine(buf.slice(0, nl));
+            buf = buf.slice(nl + 1);
+          }
+          return pump();
+        });
+      }
+      return pump();
+    })
+    .then(function() {
+      /* The stream ended without a "done" line (e.g. the server timed out). */
+      if (!finished) onDone({tips: fresh.length ? fresh.concat(earlier) : earlier});
     })
     .catch(function() {
-      loading.hidden = true;
-      _showRefreshing(false);
-      if (icon) { icon.style.opacity = ''; icon.style.pointerEvents = ''; }
-      if (!tipsLoaded && !hasTips) section.style.display = 'none';
+      settle();
+      if (fresh.length) { onDone({tips: fresh.concat(earlier)}); return; }
+      if (!tipsLoaded && !_tips.length) section.style.display = 'none';
     });
 }
 loadTips(false);

@@ -489,3 +489,54 @@ def test_home_assistant_open_by_default_with_examples(logged_in, db, fake_ai, br
     assert examples.is_hidden()
     page.reload()
     assert panel.is_visible() and examples.is_hidden(), "the conversation is still there after a reload"
+
+
+def _gated_tip_stream(lines, gate):
+    """Hand out the first tip line, then wait for the test to open the gate."""
+    yield lines[0]
+    gate.wait(15)
+    yield from lines[1:]
+
+
+def test_home_tips_appear_one_at_a_time(logged_in, db, fake_ai):
+    import threading
+
+    page = logged_in
+    page.api.post("/garden/new", data={"plant_name": "Garlic", "planted_date": "2026-10-01"})
+    gate = threading.Event()
+    fake_ai.stream_chunks = _gated_tip_stream([
+        '{"title": "Mulch the garlic", "detail": "Add straw before the first hard freeze."}\n',
+        '{"title": "Pull spent tomatoes", "detail": "Compost the vines unless they had blight."}\n',
+    ], gate)
+    try:
+        page.goto("/")
+        content = page.locator("#tips-content")
+        # The first tip is on screen while the model is still writing the second.
+        content.get_by_text("Mulch the garlic").wait_for()
+        assert content.get_by_text("New").is_visible()
+        assert "of" not in content.inner_text(), "only one tip so far, so no 1-of-n nav yet"
+    finally:
+        gate.set()
+    content.get_by_text("1 of 2").wait_for()
+    # Once the batch is saved, the page caches it for the next visit.
+    page.wait_for_function("localStorage.getItem('gp_tips_v2')")
+    cached = page.evaluate("JSON.parse(localStorage.getItem('gp_tips_v2'))")
+    assert [t["title"] for t in cached] == ["Mulch the garlic", "Pull spent tomatoes"]
+    page.screenshot(path="test-results/home-tips-streamed.png")
+
+    # The browser reports how long it waited, for the admin view.
+    for _ in range(50):
+        row = db.one("SELECT client_first_ms, client_total_ms FROM garden_tips_timing")
+        if row["client_total_ms"] is not None:
+            break
+        page.wait_for_timeout(100)
+    assert row["client_first_ms"] is not None and row["client_total_ms"] >= row["client_first_ms"]
+
+    # Tapping refresh puts a new tip in front; the earlier ones are still a swipe away.
+    fake_ai.stream_chunks = ['{"title": "Sow a cover crop", "detail": "Crimson clover fixes nitrogen."}\n']
+    page.click("#tips-refresh-btn")
+    content.get_by_text("Sow a cover crop").wait_for()
+    content.get_by_text("1 of 3").wait_for()
+    page.click("#tips-content button:has-text('→')")
+    assert content.get_by_text("Mulch the garlic").is_visible()
+    assert not content.get_by_text("New").is_visible(), "older tips lose the New badge"
