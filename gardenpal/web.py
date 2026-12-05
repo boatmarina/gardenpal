@@ -300,12 +300,6 @@ def create_app() -> Flask:
     # WHATS_NEW_VERSION is the newest published (non-draft) entry, so drafts never count as "seen".
     WHATS_NEW_CHANGELOG = [
         {
-            "version": "2026-12-a",
-            "title": "Ask about a garden tip",
-            "body": "Tap “Ask about this” under any tip on the home screen to ask your garden assistant a question about it, without retyping the tip.",
-            "draft": True,
-        },
-        {
             "version": "2026-11-a",
             "title": "Track the beds and containers in each zone",
             "body": "Open any zone in the Yard tab to see its beds and containers. Record the type, size, sun exposure, soil and amendments for each one, and add dated notes that also show up in the growth log of every plant in that bed.",
