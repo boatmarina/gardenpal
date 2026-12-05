@@ -540,3 +540,51 @@ def test_home_tips_appear_one_at_a_time(logged_in, db, fake_ai):
     page.click("#tips-content button:has-text('→')")
     assert content.get_by_text("Mulch the garlic").is_visible()
     assert not content.get_by_text("New").is_visible(), "older tips lose the New badge"
+
+
+def test_ask_assistant_about_a_tip(logged_in, db, fake_ai):
+    page = logged_in
+    page.api.post("/garden/new", data={"plant_name": "Garlic", "planted_date": "2026-10-01"})
+    fake_ai.stream_chunks = [
+        '{"title": "Mulch the garlic", "detail": "Add straw before the first hard freeze."}\n',
+        '{"title": "Pull spent tomatoes", "detail": "Compost the vines unless they had blight."}\n',
+    ]
+    page.goto("/")
+    tips = page.locator("#tips-content")
+    tips.get_by_text("1 of 2").wait_for()
+    chip, examples = page.locator("#home-chat-tip"), page.locator("#home-chat-examples")
+
+    # Ask about the second tip.
+    page.click("#tips-content button:has-text('→')")
+    page.click("#tip-ask-btn")
+    assert chip.is_visible() and page.inner_text("#home-chat-tip-title") == "Pull spent tomatoes"
+    assert examples.is_hidden(), "the rotating examples make way for the tip"
+    assert page.evaluate("document.activeElement.id") == "home-chat-input", "ready to type the question"
+    assert "this tip" in page.get_attribute("#home-chat-input", "placeholder")
+    page.screenshot(path="test-results/tip-ask-chip.png")
+
+    # Changing your mind removes it.
+    page.click("#home-chat-tip-clear")
+    assert chip.is_hidden() and "this tip" not in page.get_attribute("#home-chat-input", "placeholder")
+
+    # Ask for real.
+    page.click("#tip-ask-btn")
+    fake_ai.script.append(reply("Bag them if there was any blight."))
+    page.fill("#home-chat-input", "What if they had blight?")
+    page.click("#home-chat-send")
+    page.wait_for_selector("#home-chat-messages >> text=Bag them if there was any blight.")
+    sent = fake_ai.calls[-1]["messages"][-1]["content"]
+    assert "Pull spent tomatoes" in sent and sent.endswith("What if they had blight?")
+    assert chip.is_hidden(), "the tip is used for one question, then cleared"
+    assert page.inner_text("#home-chat-messages .home-chat-about") == "About: Pull spent tomatoes"
+    page.screenshot(path="test-results/tip-asked.png")
+
+    # The conversation, with the tip label, survives a reload in the same session,
+    # and a follow-up still carries the tip to the assistant.
+    page.reload()
+    page.wait_for_selector("#home-chat-messages .home-chat-about")
+    fake_ai.script.append(reply("Yes, burn or bin them."))
+    page.fill("#home-chat-input", "Even the roots?")
+    page.click("#home-chat-send")
+    page.wait_for_selector("#home-chat-messages >> text=Yes, burn or bin them.")
+    assert "Pull spent tomatoes" in fake_ai.calls[-1]["messages"][0]["content"]

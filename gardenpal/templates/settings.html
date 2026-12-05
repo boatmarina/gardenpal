@@ -407,6 +407,31 @@
     </section>
     {% endif %}
 
+    {% if tip_questions is defined %}
+    <section class="panel" style="margin-bottom:16px" id="admin-tip-questions">
+      <h2 style="margin-bottom:4px">Questions about tips</h2>
+      <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
+        Times someone tapped “Ask about this” on a home-screen tip and sent a question — last 200.
+      </p>
+      {% if tip_questions %}
+        <div style="max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+          {% for row in tip_questions %}
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+            <span style="font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#FFF3E0;color:#B5532A;border:1px solid #FFCC80;white-space:nowrap;flex-shrink:0">? tip</span>
+            <span style="font-size:0.78rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0">{{ row.item_name }}</span>
+            <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;margin-left:auto">
+              <span style="font-size:0.72rem;color:var(--muted);font-weight:600">{{ row.username }}</span>
+              <span style="font-size:0.72rem;color:var(--muted)">{{ row.logged_at[:16].replace('T', ' ') }}</span>
+            </div>
+          </div>
+          {% endfor %}
+        </div>
+      {% else %}
+        <p style="font-size:0.83rem;color:var(--muted);text-align:center;padding:16px 0">No questions about tips yet.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
     {% if tips_timing is defined %}
     {% macro secs(ms) %}{% if ms is none %}–{% else %}{{ '%.1f' % (ms / 1000) }}s{% endif %}{% endmacro %}
     <section class="panel" style="margin-bottom:16px" id="admin-tips-timing">

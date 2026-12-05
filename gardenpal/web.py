@@ -300,6 +300,12 @@ def create_app() -> Flask:
     # WHATS_NEW_VERSION is the newest published (non-draft) entry, so drafts never count as "seen".
     WHATS_NEW_CHANGELOG = [
         {
+            "version": "2026-12-a",
+            "title": "Ask about a garden tip",
+            "body": "Tap “Ask about this” under any tip on the home screen to ask your garden assistant a question about it, without retyping the tip.",
+            "draft": True,
+        },
+        {
             "version": "2026-11-a",
             "title": "Track the beds and containers in each zone",
             "body": "Open any zone in the Yard tab to see its beds and containers. Record the type, size, sun exposure, soil and amendments for each one, and add dated notes that also show up in the growth log of every plant in that bed.",
@@ -3399,6 +3405,12 @@ self.addEventListener('fetch', function(e) {
                 " ORDER BY t.id DESC LIMIT 100"
             ).fetchall()
             tips_timing_summary = _tips_timing_summary(tips_timing)
+            tip_questions = db.execute(
+                "SELECT al.item_name, al.logged_at, u.username"
+                " FROM activity_log al JOIN users u ON u.id = al.user_id"
+                " WHERE al.action = 'tip_question'"
+                " ORDER BY al.logged_at DESC LIMIT 200"
+            ).fetchall()
         else:
             ai_chat_entries = []
             suggestion_adds = []
@@ -3408,6 +3420,7 @@ self.addEventListener('fetch', function(e) {
             bed_activity = []
             tips_timing = []
             tips_timing_summary = None
+            tip_questions = []
         uid = g.user["id"]
         share_rows = db.execute(
             "SELECT gs.id, gs.confirmed, gs.requested_by, u.username AS partner_name "
@@ -3428,6 +3441,7 @@ self.addEventListener('fetch', function(e) {
                                bed_activity=bed_activity,
                                tips_timing=tips_timing,
                                tips_timing_summary=tips_timing_summary,
+                               tip_questions=tip_questions,
                                ai_chat_entries=ai_chat_entries,
                                suggestion_adds=suggestion_adds,
                                garden_shares=garden_shares,
@@ -6652,6 +6666,36 @@ self.addEventListener('fetch', function(e) {
             return jsonify(error=error), 200
         return jsonify(result)
 
+    def _clean_chat_tip(raw):
+        """A home-screen tip the person is asking about, as sent by the page, or None."""
+        if not isinstance(raw, dict):
+            return None
+        title = str(raw.get("title") or "").strip()[:200]
+        detail = str(raw.get("detail") or "").strip()[:1000]
+        return {"title": title, "detail": detail} if title else None
+
+    def _with_tip_context(message, tip):
+        """The person's message, prefixed with the tip they're asking about."""
+        if not tip:
+            return message
+        quoted = tip["title"] + (f" — {tip['detail']}" if tip["detail"] else "")
+        return f"(I'm asking about this garden tip you gave me: \"{quoted}\")\n\n{message}"
+
+    def _chat_history_with_tips(raw):
+        """Earlier turns sent by the page, reduced to role and text, with any tip a
+        question was about folded back into that question."""
+        out = []
+        for h in (raw if isinstance(raw, list) else [])[-14:]:
+            if not isinstance(h, dict) or h.get("role") not in ("user", "assistant"):
+                continue
+            content = h.get("content")
+            if not isinstance(content, str) or not content.strip():
+                continue
+            if h["role"] == "user":
+                content = _with_tip_context(content, _clean_chat_tip(h.get("tip")))
+            out.append({"role": h["role"], "content": content})
+        return out
+
     @app.route("/api/home-chat", methods=["POST"])
     @login_required
     def home_chat():
@@ -6665,7 +6709,8 @@ self.addEventListener('fetch', function(e) {
 
         data = request.get_json(silent=True) or {}
         message = (data.get("message") or "").strip()
-        history = (data.get("history") or [])[-14:]
+        history = _chat_history_with_tips(data.get("history"))
+        tip = _clean_chat_tip(data.get("tip"))
         if not message:
             return jsonify(error="Message is required."), 400
 
@@ -6679,6 +6724,8 @@ self.addEventListener('fetch', function(e) {
             return jsonify(error=reason), 429
 
         _log_activity(db, user_id, "home_chat", message[:200])
+        if tip:
+            _log_activity(db, user_id, "tip_question", tip["title"][:200])
         db.commit()
 
         today = _local_today()
@@ -7131,7 +7178,7 @@ self.addEventListener('fetch', function(e) {
             *_BED_TOOLS,
         ]
 
-        messages = list(history) + [{"role": "user", "content": message}]
+        messages = list(history) + [{"role": "user", "content": _with_tip_context(message, tip)}]
         changed = False
         client = _anthropic.Anthropic(api_key=api_key)
 

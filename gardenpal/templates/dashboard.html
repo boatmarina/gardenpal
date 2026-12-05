@@ -7,7 +7,7 @@
   </div>
 
   <!-- Home garden assistant -->
-  <div class="card" style="padding:0;margin-bottom:20px;overflow:hidden">
+  <div id="home-chat-card" class="card" style="padding:0;margin-bottom:20px;overflow:hidden">
     <button id="home-chat-toggle" type="button" aria-expanded="true" aria-controls="home-chat-panel"
             style="width:100%;display:flex;align-items:center;gap:8px;padding:13px 20px 10px;background:none;border:none;cursor:pointer;font-family:inherit;font-size:0.88rem;font-weight:600;color:var(--fg);text-align:left">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;color:var(--accent)">
@@ -22,6 +22,14 @@
     </div>
     <div id="home-chat-panel">
       <div id="home-chat-messages" style="padding:4px 20px 10px;display:flex;flex-direction:column;gap:8px;max-height:380px;overflow-y:auto"></div>
+      <div id="home-chat-tip" hidden style="margin:0 20px 8px;padding:7px 8px 7px 11px;background:var(--bg);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--r-md);display:flex;align-items:flex-start;gap:8px">
+        <div style="flex:1;min-width:0">
+          <div style="font-size:0.65rem;font-weight:700;letter-spacing:0.07em;text-transform:uppercase;color:var(--accent)">About this tip</div>
+          <div id="home-chat-tip-title" style="font-size:0.8rem;font-weight:600;line-height:1.35;color:var(--fg);margin-top:2px"></div>
+        </div>
+        <button id="home-chat-tip-clear" type="button" aria-label="Don't ask about this tip"
+                style="flex-shrink:0;background:none;border:none;cursor:pointer;color:var(--muted);font-size:1.1rem;line-height:1;padding:2px 4px">&times;</button>
+      </div>
       <div style="display:flex;gap:8px;padding:10px 20px 18px;border-top:1px solid var(--border);align-items:flex-end">
         <textarea id="home-chat-input" rows="2" placeholder="Ask about your garden, add a note, change a zone…"
                   enterkeyhint="send"
@@ -708,7 +716,12 @@ document.addEventListener('DOMContentLoaded', function() {
   var messages = document.getElementById('home-chat-messages');
   var input    = document.getElementById('home-chat-input');
   var sendBtn  = document.getElementById('home-chat-send');
+  var tipChip  = document.getElementById('home-chat-tip');
+  var tipTitle = document.getElementById('home-chat-tip-title');
+  var card     = document.getElementById('home-chat-card');
   if (!toggle || !panel) return;
+  var defaultPlaceholder = input.placeholder;
+  var pendingTip = null;   /* the home-screen tip the next question is about */
 
   var STORAGE_KEY = 'home_chat_v1';
   var saved = {};
@@ -724,7 +737,7 @@ document.addEventListener('DOMContentLoaded', function() {
   // Examples show whenever there's no conversation to look at: while collapsed, or open with
   // nothing asked yet this session.
   function syncExamples() {
-    if (examples) examples.hidden = isOpen && history.length > 0;
+    if (examples) examples.hidden = isOpen && (history.length > 0 || !!pendingTip);
   }
   function openPanel() {
     panel.hidden = false;
@@ -760,12 +773,22 @@ document.addEventListener('DOMContentLoaded', function() {
   })();
 
 
-  function bubble(role, text) {
+  function bubble(role, text, tip) {
     var div = document.createElement('div');
     div.style.cssText = role === 'user'
       ? 'margin-left:auto;max-width:85%;background:#1C3829;color:#fff;border-radius:14px 14px 3px 14px;padding:7px 11px;font-size:0.83rem;line-height:1.45;white-space:pre-wrap'
       : 'margin-right:auto;max-width:88%;background:var(--bg);border:1px solid var(--border);border-radius:14px 14px 14px 3px;padding:7px 11px;font-size:0.83rem;line-height:1.45;white-space:pre-wrap;color:var(--fg)';
-    div.textContent = text;
+    if (tip && tip.title) {
+      /* Show which tip the question was about, above the question itself. */
+      var about = document.createElement('div');
+      about.className = 'home-chat-about';
+      about.style.cssText = 'font-size:0.72rem;opacity:0.75;border-left:2px solid rgba(255,255,255,0.5);padding-left:7px;margin-bottom:4px;white-space:normal';
+      about.textContent = 'About: ' + tip.title;
+      div.appendChild(about);
+      div.appendChild(document.createTextNode(text));
+    } else {
+      div.textContent = text;
+    }
     var top = messages.scrollHeight;
     messages.appendChild(div);
     messages.scrollTop = role === 'assistant' ? top : messages.scrollHeight;
@@ -786,8 +809,29 @@ document.addEventListener('DOMContentLoaded', function() {
     return div;
   }
 
-  history.forEach(function(m) { if (m.role && m.content) bubble(m.role, m.content); });
+  history.forEach(function(m) { if (m.role && m.content) bubble(m.role, m.content, m.tip); });
   if (isOpen) openPanel(); else closePanel();
+
+  function setPendingTip(tip) {
+    pendingTip = tip ? {title: String(tip.title || ''), detail: String(tip.detail || '')} : null;
+    tipChip.hidden = !pendingTip;
+    tipTitle.textContent = pendingTip ? pendingTip.title : '';
+    input.placeholder = pendingTip ? 'What would you like to know about this tip?' : defaultPlaceholder;
+    syncExamples();
+  }
+  document.getElementById('home-chat-tip-clear').addEventListener('click', function() {
+    setPendingTip(null);
+    input.focus();
+  });
+
+  /* Called from a tip's "Ask about this" button. */
+  window.homeChatAskAbout = function(tip) {
+    if (!tip || !tip.title) return;
+    setPendingTip(tip);
+    if (panel.hidden) openPanel();
+    if (card && card.scrollIntoView) card.scrollIntoView({block: 'start'});
+    input.focus();
+  };
 
   async function send() {
     var text = input.value.trim();
@@ -797,7 +841,9 @@ document.addEventListener('DOMContentLoaded', function() {
     input.disabled = true;
     sendBtn.disabled = true;
 
-    bubble('user', text);
+    var tip = pendingTip;
+    bubble('user', text, tip);
+    setPendingTip(null);
     if (examples) examples.hidden = true;
     var spin = spinnerBubble();
 
@@ -805,13 +851,13 @@ document.addEventListener('DOMContentLoaded', function() {
       var res = await fetch('/api/home-chat', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({message: text, history: history}),
+        body: JSON.stringify({message: text, history: history, tip: tip}),
       });
       var data = await res.json();
       spin.remove();
       var reply = data.reply || data.error || 'Something went wrong.';
       bubble('assistant', reply);
-      history.push({role: 'user', content: text});
+      history.push(tip ? {role: 'user', content: text, tip: tip} : {role: 'user', content: text});
       history.push({role: 'assistant', content: reply});
       if (history.length > 20) history = history.slice(-20);
       save();
@@ -1292,11 +1338,24 @@ function _renderTip() {
         + '</div>';
   }
 
+  var ask = '<button type="button" id="tip-ask-btn" onclick="askAboutTip()" '
+          + 'style="display:inline-flex;align-items:center;gap:5px;margin-top:10px;padding:5px 10px;'
+          + 'background:none;border:1px solid var(--border);border-radius:999px;cursor:pointer;'
+          + 'font-family:inherit;font-size:0.75rem;font-weight:600;color:var(--accent)">'
+          + '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'
+          + 'Ask about this</button>';
+
   content.innerHTML = badge
     + '<div style="' + titleStyle + '">' + (tip.title || '') + '</div>'
     + (tip.detail ? '<div style="' + detailStyle + '">' + tip.detail + '</div>' : '')
+    + ask
     + nav;
   content.hidden = false;
+}
+
+function askAboutTip() {
+  var tip = _tips[_tipIdx];
+  if (tip && window.homeChatAskAbout) window.homeChatAskAbout(tip);
 }
 
 function tipNav(dir) {
