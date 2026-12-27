@@ -8,6 +8,7 @@ failures are written to test-results/.
 """
 
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -28,9 +29,64 @@ IPHONE = {
 }
 
 
+class _InFlight:
+    """WSGI wrapper that counts requests still being handled, including streamed bodies."""
+
+    def __init__(self, app):
+        self.app = app
+        self.count = 0
+        self.lock = threading.Lock()
+
+    def _done(self):
+        with self.lock:
+            self.count -= 1
+
+    def __call__(self, environ, start_response):
+        with self.lock:
+            self.count += 1
+        try:
+            body = self.app(environ, start_response)
+        except BaseException:
+            self._done()
+            raise
+        return _ClosingBody(body, self._done)
+
+    def wait_idle(self, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self.lock:
+                if self.count <= 0:
+                    return True
+            time.sleep(0.05)
+        return False
+
+
+class _ClosingBody:
+    def __init__(self, body, on_close):
+        self.body, self.on_close, self.closed = body, on_close, False
+
+    def __iter__(self):
+        return iter(self.body)
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            if hasattr(self.body, "close"):
+                self.body.close()
+        finally:
+            self.on_close()
+
+
+_IN_FLIGHT = None
+
+
 @pytest.fixture(scope="session")
 def live_server(app):
-    server = make_server("127.0.0.1", 0, app, threaded=True)
+    global _IN_FLIGHT
+    _IN_FLIGHT = _InFlight(app)
+    server = make_server("127.0.0.1", 0, _IN_FLIGHT, threaded=True)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}"
@@ -124,6 +180,10 @@ def page(request, browser, live_server):
         except Exception:
             pass
     context.close()
+    # Requests the page started can still be running on the server. Let them finish, or their
+    # database locks collide with the next test's table cleanup (a deadlock that can cancel them).
+    if _IN_FLIGHT is not None:
+        _IN_FLIGHT.wait_idle()
     if not failed:
         assert pg.js_errors == [], f"JavaScript errors in {browser.browser_type.name}: {pg.js_errors}"
 
