@@ -407,6 +407,60 @@
     </section>
     {% endif %}
 
+    {% if ai_cost is defined %}
+    {% macro usd(v) %}{% if v is none %}–{% elif v < 0.01 and v > 0 %}&lt;$0.01{% else %}${{ '%.2f' % v }}{% endif %}{% endmacro %}
+    <section class="panel" style="margin-bottom:16px" id="admin-ai-cost">
+      <h2 style="margin-bottom:4px">AI usage &amp; cost</h2>
+      <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
+        Estimated Claude spend over the last {{ ai_cost.days if ai_cost else 30 }} days, from the tokens each call used
+        and list prices (<code>AI_PRICES_PER_MTOK</code> in <code>ai_usage.py</code>). Plant.id, Gemini and OCR are not included.
+      </p>
+      {% if ai_cost and ai_cost.total_calls %}
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px">
+        <div style="padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+          <div style="font-size:0.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Total</div>
+          <div style="font-size:1rem;font-weight:700" data-stat="ai-total">{{ usd(ai_cost.total_cost) }}</div>
+          <div style="font-size:0.7rem;color:var(--muted)">{{ ai_cost.total_calls }} {{ 'call' if ai_cost.total_calls == 1 else 'calls' }}</div>
+        </div>
+        <div style="padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+          <div style="font-size:0.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Per user</div>
+          <div style="font-size:1rem;font-weight:700" data-stat="ai-per-user">{{ usd(ai_cost.cost_per_user) }}</div>
+          <div style="font-size:0.7rem;color:var(--muted)">average of {{ ai_cost.user_count }} {{ 'user' if ai_cost.user_count == 1 else 'users' }} who used AI</div>
+        </div>
+      </div>
+      {% if ai_cost.unpriced_models %}
+      <p style="font-size:0.75rem;color:#B71C1C;margin-bottom:10px">No price set for {{ ai_cost.unpriced_models | join(', ') }}, so those calls count as $0. Add it to <code>AI_PRICES_PER_MTOK</code>.</p>
+      {% endif %}
+      <h3 style="font-size:0.8rem;margin:6px 0">By user</h3>
+      <div style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;margin-bottom:12px">
+        {% for u in ai_cost.users %}
+        <div style="display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+          <span style="font-size:0.78rem;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ u.username }}</span>
+          <span style="font-size:0.72rem;color:var(--muted);white-space:nowrap">{{ u.calls }} {{ 'call' if u.calls == 1 else 'calls' }} · mostly {{ u.top_feature.replace('_', ' ') }}</span>
+          <span style="font-size:0.8rem;font-weight:700;margin-left:auto;white-space:nowrap">{{ usd(u.cost) }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      <h3 style="font-size:0.8rem;margin:6px 0">By feature</h3>
+      <div style="display:flex;flex-direction:column;gap:4px">
+        {% for f in ai_cost.features %}
+        <div style="padding:7px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+          <div style="display:flex;align-items:center;gap:8px">
+            <span style="font-size:0.78rem;font-weight:600">{{ f.feature.replace('_', ' ') }}</span>
+            <span style="font-size:0.8rem;font-weight:700;margin-left:auto">{{ usd(f.cost) }}</span>
+          </div>
+          <div style="font-size:0.72rem;color:var(--muted);margin-top:2px">
+            {{ f.calls }} {{ 'call' if f.calls == 1 else 'calls' }} · {% if f.cost_per_call < 1 %}{{ '%.1f' % (f.cost_per_call * 100) }}¢{% else %}{{ usd(f.cost_per_call) }}{% endif %} each · avg {{ '{:,}'.format(f.avg_input) }} tokens in / {{ '{:,}'.format(f.avg_output) }} out
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+        <p style="font-size:0.83rem;color:var(--muted);text-align:center;padding:16px 0">No AI calls recorded yet.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
     {% if tip_questions is defined %}
     <section class="panel" style="margin-bottom:16px" id="admin-tip-questions">
       <h2 style="margin-bottom:4px">Questions about tips</h2>

@@ -20,6 +20,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 from gardenpal.plant_lookup import extract_plant_name_from_label_image, extract_plant_name_from_text, extract_text_from_image, fetch_photos_for_suggestion, generate_plant_suggestion, generate_plant_suggestions_batch, identify_plant_from_image, lookup_plant_details, lookup_plant_image, lookup_plant_photos, resolve_scientific_name
+from gardenpal.ai_usage import estimate_cost as _estimate_ai_cost, flush_ai_usage as _flush_ai_usage, metered_client as _metered_client
 from gardenpal.fertilization_logic import compute_next_fertilization_date as _compute_fert_date, is_planned_stale as _is_planned_stale_fn, note_implies_not_needed as _note_implies_not_needed_fn, parse_ai_fertilization_response as _parse_ai_fert_response, resolve_effective_fert_date as _resolve_eff_fert_date
 
 # When this server process started, so slow tip refreshes on a cold start can be told apart.
@@ -456,6 +457,16 @@ def create_app() -> Flask:
             return "over a month ago"
         except Exception:
             return str(dt_str)[:10]
+
+    @app.after_request
+    def save_ai_usage(response):
+        """Store the tokens any Claude call used during this request (admin cost view)."""
+        if g.get("_ai_usage"):
+            try:
+                _flush_ai_usage(get_db())
+            except Exception:
+                pass
+        return response
 
     @app.after_request
     def set_cache_headers(response):
@@ -2627,6 +2638,57 @@ self.addEventListener('fetch', function(e) {
     def settings_redirect():
         return redirect(url_for("tools"))
 
+    def _ai_cost_summary(db, days=30):
+        """Estimated Claude spend over the last `days`, overall, per user and per feature."""
+        cutoff = (datetime.utcnow() - timedelta(days=days)).isoformat(timespec="seconds")
+        rows = db.execute(
+            "SELECT a.user_id, u.username, a.feature, a.model, COUNT(*) AS calls,"
+            " SUM(a.input_tokens) AS input_tokens, SUM(a.output_tokens) AS output_tokens,"
+            " SUM(a.cache_read_tokens) AS cache_read_tokens, SUM(a.cache_write_tokens) AS cache_write_tokens"
+            " FROM ai_usage_log a LEFT JOIN users u ON u.id = a.user_id"
+            " WHERE a.logged_at >= ?"
+            " GROUP BY a.user_id, u.username, a.feature, a.model",
+            (cutoff,),
+        ).fetchall()
+        users, features = {}, {}
+        total_cost, total_calls, unpriced = 0.0, 0, set()
+        for r in rows:
+            cost = _estimate_ai_cost(r["model"], r["input_tokens"], r["output_tokens"],
+                                     r["cache_read_tokens"], r["cache_write_tokens"])
+            if cost is None:
+                unpriced.add(r["model"])
+                cost = 0.0
+            total_cost += cost
+            total_calls += r["calls"]
+            u = users.setdefault(r["user_id"], {"username": r["username"] or "(no user)", "calls": 0,
+                                                "cost": 0.0, "by_feature": {}})
+            u["calls"] += r["calls"]
+            u["cost"] += cost
+            u["by_feature"][r["feature"]] = u["by_feature"].get(r["feature"], 0.0) + cost
+            f = features.setdefault(r["feature"], {"feature": r["feature"], "calls": 0, "cost": 0.0,
+                                                   "input_tokens": 0, "output_tokens": 0})
+            f["calls"] += r["calls"]
+            f["cost"] += cost
+            f["input_tokens"] += r["input_tokens"] or 0
+            f["output_tokens"] += r["output_tokens"] or 0
+        for u in users.values():
+            u["top_feature"] = max(u["by_feature"], key=u["by_feature"].get) if u["by_feature"] else ""
+        for f in features.values():
+            f["avg_input"] = f["input_tokens"] // f["calls"] if f["calls"] else 0
+            f["avg_output"] = f["output_tokens"] // f["calls"] if f["calls"] else 0
+            f["cost_per_call"] = f["cost"] / f["calls"] if f["calls"] else 0.0
+        real_users = [u for uid, u in users.items() if uid is not None]
+        return {
+            "days": days,
+            "total_cost": total_cost,
+            "total_calls": total_calls,
+            "user_count": len(real_users),
+            "cost_per_user": (sum(u["cost"] for u in real_users) / len(real_users)) if real_users else None,
+            "users": sorted(users.values(), key=lambda u: -u["cost"])[:25],
+            "features": sorted(features.values(), key=lambda f: -f["cost"]),
+            "unpriced_models": sorted(unpriced),
+        }
+
     def _tips_timing_summary(rows):
         """Medians over recent successful tip refreshes, and whether streaming reaches
         the browser: if it does, the first tip shows up well before the last."""
@@ -3399,6 +3461,7 @@ self.addEventListener('fetch', function(e) {
                 " ORDER BY t.id DESC LIMIT 100"
             ).fetchall()
             tips_timing_summary = _tips_timing_summary(tips_timing)
+            ai_cost = _ai_cost_summary(db)
             tip_questions = db.execute(
                 "SELECT al.item_name, al.logged_at, u.username"
                 " FROM activity_log al JOIN users u ON u.id = al.user_id"
@@ -3415,6 +3478,7 @@ self.addEventListener('fetch', function(e) {
             tips_timing = []
             tips_timing_summary = None
             tip_questions = []
+            ai_cost = None
         uid = g.user["id"]
         share_rows = db.execute(
             "SELECT gs.id, gs.confirmed, gs.requested_by, u.username AS partner_name "
@@ -3436,6 +3500,7 @@ self.addEventListener('fetch', function(e) {
                                tips_timing=tips_timing,
                                tips_timing_summary=tips_timing_summary,
                                tip_questions=tip_questions,
+                               ai_cost=ai_cost,
                                ai_chat_entries=ai_chat_entries,
                                suggestion_adds=suggestion_adds,
                                garden_shares=garden_shares,
@@ -5387,7 +5452,7 @@ self.addEventListener('fetch', function(e) {
         messages.append({"role": "user", "content": message})
 
         note_saved = None
-        client = _anthropic.Anthropic(api_key=api_key)
+        client = _metered_client(api_key=api_key)
 
         try:
             for _ in range(4):
@@ -5596,7 +5661,7 @@ self.addEventListener('fetch', function(e) {
 
         note_saved = None
         done_state = None
-        client = _anthropic.Anthropic(api_key=api_key)
+        client = _metered_client(api_key=api_key)
         try:
             for _ in range(4):
                 resp = client.messages.create(
@@ -5866,7 +5931,7 @@ self.addEventListener('fetch', function(e) {
 
         messages = list(history) + [{"role": "user", "content": message}]
         changed = False
-        client = _anthropic.Anthropic(api_key=api_key)
+        client = _metered_client(api_key=api_key)
 
         try:
             for _ in range(10):
@@ -6194,7 +6259,7 @@ self.addEventListener('fetch', function(e) {
         """Yield each tip as soon as the model finishes writing its line.
         Records ai_first_ms and ai_total_ms in `timing`."""
         import anthropic as _anthropic
-        client = _anthropic.Anthropic(api_key=os.environ.get("ANTHROPIC_API_KEY"))
+        client = _metered_client(api_key=os.environ.get("ANTHROPIC_API_KEY"))
         started = _time.monotonic()
         buf, raw, yielded = "", "", 0
 
@@ -6366,6 +6431,8 @@ self.addEventListener('fetch', function(e) {
                 timing.update(tip_count=len(new_tips), error=error,
                               server_ms=int((_time.monotonic() - request_started) * 1000))
                 done["timing_id"] = _record_tips_timing(sdb, user_id, timing)
+                # A streamed response finishes after the request's after_request hooks.
+                _flush_ai_usage(sdb)
             finally:
                 if own_db:
                     sdb.close()
@@ -7174,7 +7241,7 @@ self.addEventListener('fetch', function(e) {
 
         messages = list(history) + [{"role": "user", "content": _with_tip_context(message, tip)}]
         changed = False
-        client = _anthropic.Anthropic(api_key=api_key)
+        client = _metered_client(api_key=api_key)
 
         try:
             for _ in range(10):
@@ -9017,6 +9084,22 @@ def init_db():
             )
         """)
         db.execute("ALTER TABLE garden_tips_timing ENABLE ROW LEVEL SECURITY")
+        # Tokens used by every Claude call, for the admin AI-cost view.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS ai_usage_log (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER REFERENCES users (id) ON DELETE SET NULL,
+                feature TEXT NOT NULL,
+                model TEXT NOT NULL,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                logged_at TEXT NOT NULL
+            )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS idx_ai_usage_logged_at ON ai_usage_log (logged_at)")
+        db.execute("ALTER TABLE ai_usage_log ENABLE ROW LEVEL SECURITY")
         # auto_created = the bed row was made from an edible's location name, not added on purpose.
         # Only those are removed automatically once they are empty and have no details.
         has_flag = db.execute(
@@ -9644,7 +9727,7 @@ def _extract_fertilization_date(note_text, photo_date, planted_date):
         if planted_date:
             ctx_parts.append(f"plant planted: {planted_date}")
         ctx = "; ".join(ctx_parts)
-        client = _anthropic.Anthropic(api_key=api_key)
+        client = _metered_client(api_key=api_key)
         resp = client.messages.create(
             model="claude-haiku-4-5-20251001",
             max_tokens=15,
@@ -9676,7 +9759,7 @@ def _ai_detect_fertilization(note_text, photo_date=None, planted_date=None):
         if planted_date:
             ctx_parts.append(f"plant planted: {planted_date}")
         ctx = "; ".join(ctx_parts)
-        client = _anthropic.Anthropic(api_key=api_key)
+        client = _metered_client(api_key=api_key)
         resp = client.messages.create(
             model="claude-haiku-4-5-20251001",
             max_tokens=80,
@@ -10200,7 +10283,7 @@ def _suggest_next_fertilization(db, entry, user_location, last_fertilized, growt
             + f"\nGrowth log notes:\n{notes_str}\nToday is {today_str}."
         )
 
-        client = _anthropic.Anthropic(api_key=api_key, timeout=6.0)
+        client = _metered_client(api_key=api_key, timeout=6.0)
         resp = client.messages.create(
             model="claude-sonnet-5-5",
             max_tokens=300,
@@ -10321,7 +10404,7 @@ def _suggest_next_fertilization_ornamental(db, plant, user_location, last_fert_d
             + f"Today is {today_str}."
         )
 
-        client = _anthropic.Anthropic(api_key=api_key, timeout=6.0)
+        client = _metered_client(api_key=api_key, timeout=6.0)
         resp = client.messages.create(
             model="claude-sonnet-5-5",
             max_tokens=250,
@@ -10413,7 +10496,7 @@ def _suggest_watering_frequency(db, entry, user_location, last_watered, growth_n
             f"Growth log notes:\n{notes_str}\n"
             f"Today is {today_str}."
         )
-        client = _anthropic.Anthropic(api_key=api_key)
+        client = _metered_client(api_key=api_key)
         resp = client.messages.create(
             model="claude-sonnet-5-5",
             max_tokens=200,
@@ -10475,7 +10558,7 @@ def _suggest_watering_frequency_ornamental(db, plant, user_location, last_watere
             + f"Last watered: {last_watered or 'unknown'}\n"
             + f"Today is {today_str}."
         )
-        client = _anthropic.Anthropic(api_key=api_key)
+        client = _metered_client(api_key=api_key)
         resp = client.messages.create(
             model="claude-sonnet-5-5",
             max_tokens=150,

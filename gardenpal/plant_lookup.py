@@ -4,6 +4,8 @@ import os
 from typing import Dict, List, Optional, Tuple
 
 import anthropic
+
+from gardenpal.ai_usage import metered_client
 import requests
 
 
@@ -13,7 +15,7 @@ def resolve_scientific_name(common_name: str) -> Optional[str]:
     api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not api_key or not common_name.strip():
         return None
-    client = anthropic.Anthropic(api_key=api_key, timeout=7.0)
+    client = metered_client(api_key=api_key, timeout=7.0)
     try:
         response = client.messages.create(
             model="claude-haiku-4-5",
@@ -43,7 +45,7 @@ def extract_plant_name_from_text(raw_text: str) -> Optional[str]:
     api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not api_key or not raw_text.strip():
         return None
-    client = anthropic.Anthropic(api_key=api_key, timeout=7.0)
+    client = metered_client(api_key=api_key, timeout=7.0)
     try:
         response = client.messages.create(
             model="claude-haiku-4-5",
@@ -85,7 +87,7 @@ def extract_plant_name_from_label_image(file_storage) -> Optional[str]:
         media_type = "image/webp"
     else:
         media_type = "image/jpeg"
-    client = anthropic.Anthropic(api_key=api_key, timeout=10.0)
+    client = metered_client(api_key=api_key, timeout=10.0)
     try:
         response = client.messages.create(
             model="claude-haiku-4-5",
@@ -364,7 +366,7 @@ def _identify_via_claude(file_storage, location: Optional[str] = None) -> Tuple[
         media_type = "image/jpeg"
 
     encoded = base64.b64encode(raw).decode("ascii")
-    client = anthropic.Anthropic(api_key=api_key, timeout=8.0)
+    client = metered_client(api_key=api_key, timeout=8.0)
     try:
         response = client.messages.create(
             model="claude-haiku-4-5",
@@ -563,7 +565,7 @@ def _lookup_via_claude(query: str, location: Optional[str] = None) -> Tuple[Opti
     api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not api_key:
         return None, "ANTHROPIC_API_KEY not set"
-    client = anthropic.Anthropic(api_key=api_key, timeout=7.0)
+    client = metered_client(api_key=api_key, timeout=7.0)
     try:
         response = client.messages.create(
             model="claude-sonnet-4-6",
@@ -820,7 +822,7 @@ def generate_plant_suggestions_batch(
         "All plants must be distinct. Respond ONLY with valid JSON — no explanation, nothing else."
     )
 
-    client = anthropic.Anthropic(api_key=api_key, timeout=timeout)
+    client = metered_client(api_key=api_key, timeout=timeout)
     try:
         response = client.messages.create(
             model=model,

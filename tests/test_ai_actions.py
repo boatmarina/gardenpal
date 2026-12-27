@@ -12,9 +12,13 @@ def tool_call(name, **inp):
     return SimpleNamespace(type="tool_use", id=f"tu_{name}", name=name, input=inp)
 
 
-def reply(text, *blocks, stop="end_turn"):
+def usage(input_tokens=1000, output_tokens=100, **extra):
+    return SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens, **extra)
+
+
+def reply(text, *blocks, stop="end_turn", tokens=None):
     content = list(blocks) + ([SimpleNamespace(type="text", text=text)] if text else [])
-    return SimpleNamespace(stop_reason=stop, content=content)
+    return SimpleNamespace(stop_reason=stop, content=content, usage=tokens or usage())
 
 
 @pytest.fixture
@@ -28,7 +32,8 @@ def fake_ai(monkeypatch):
     monkeypatch.setitem(web._API_LIMITS, "chat", {"daily": 1000, "burst_secs": 0})
     # stream_chunks: the text pieces messages.stream() hands out (garden tips use it);
     # stream_error: raised after those pieces, to simulate a failure mid-stream.
-    state = SimpleNamespace(script=[], calls=[], stream_calls=[], stream_chunks=[], stream_error=None)
+    state = SimpleNamespace(script=[], calls=[], stream_calls=[], stream_chunks=[], stream_error=None,
+                            stream_usage=usage(2000, 300))
 
     class _Stream:
         def __init__(self, kw):
@@ -45,6 +50,9 @@ def fake_ai(monkeypatch):
             yield from state.stream_chunks
             if state.stream_error:
                 raise state.stream_error
+
+        def get_final_message(self):
+            return SimpleNamespace(usage=state.stream_usage)
 
     class _Messages:
         def create(self, **kw):

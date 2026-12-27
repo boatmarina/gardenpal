@@ -1,3 +1,4 @@
+from datetime import datetime
 import io
 import re
 
@@ -588,3 +589,25 @@ def test_ask_assistant_about_a_tip(logged_in, db, fake_ai):
     page.click("#home-chat-send")
     page.wait_for_selector("#home-chat-messages >> text=Yes, burn or bin them.")
     assert "Pull spent tomatoes" in fake_ai.calls[-1]["messages"][0]["content"]
+
+
+def test_admin_sees_ai_cost_panel(logged_in, db):
+    """The AI usage & cost panel shows on the admin tab and fits a phone screen."""
+    page = logged_in
+    me = db.one("SELECT id FROM users WHERE username = 'tester'")["id"]
+    db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (me,))
+    now = datetime.utcnow().isoformat(timespec="seconds")
+    for feature, inp, out in [("home_chat", 14000, 400), ("home_chat", 9000, 250), ("garden_tips", 3000, 900)]:
+        db.run("INSERT INTO ai_usage_log (user_id, feature, model, input_tokens, output_tokens, logged_at)"
+               " VALUES (?, ?, 'claude-sonnet-5-5', ?, ?, ?)", (me, feature, inp, out, now))
+    page.goto("/tools")
+    page.click("#tab-admin")
+    panel = page.locator("#admin-ai-cost")
+    panel.scroll_into_view_if_needed()
+    assert panel.is_visible()
+    assert panel.locator("[data-stat=ai-total]").inner_text() == "$0.07"
+    assert "home chat" in panel.inner_text() and "garden tips" in panel.inner_text()
+    overflow = panel.evaluate("el => el.scrollWidth - el.clientWidth")
+    assert overflow <= 0, f"panel is {overflow}px wider than the screen"
+    panel.screenshot(path="test-results/admin-ai-cost.png")
+    assert page.js_errors == []
