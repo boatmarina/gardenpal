@@ -18,6 +18,9 @@ from email.utils import formataddr, make_msgid
 
 log = logging.getLogger(__name__)
 
+# Why the last send failed, in plain words, for the admin view. Empty after a success.
+last_error = ""
+
 
 def _env(name, default=""):
     return os.environ.get(name, "").strip() or default
@@ -32,11 +35,20 @@ def admin_email_enabled():
     return user_email_enabled()
 
 
+def _password():
+    """Google shows app passwords in groups of four ("abcd efgh ijkl mnop"); Gmail wants them without spaces."""
+    password = _env("SMTP_PASSWORD")
+    if _env("SMTP_HOST", "smtp.gmail.com") == "smtp.gmail.com":
+        password = password.replace(" ", "")
+    return password
+
+
 def _sender():
     return _env("EMAIL_FROM") or formataddr(("GardenPal", _env("SMTP_USER")))
 
 
 def _send(sender, to, subject, text, reply_to=None):
+    global last_error
     msg = EmailMessage()
     msg["From"] = sender
     msg["To"] = to
@@ -48,12 +60,17 @@ def _send(sender, to, subject, text, reply_to=None):
     try:
         with smtplib.SMTP(_env("SMTP_HOST", "smtp.gmail.com"), int(_env("SMTP_PORT", "587")), timeout=10) as smtp:
             smtp.starttls(context=ssl.create_default_context())
-            smtp.login(_env("SMTP_USER"), _env("SMTP_PASSWORD"))
+            smtp.login(_env("SMTP_USER"), _password())
             smtp.send_message(msg)
+    except smtplib.SMTPAuthenticationError as exc:
+        last_error = f"the mail server refused the login (check SMTP_USER and the app password): {exc}"
     except (OSError, smtplib.SMTPException, ValueError) as exc:
-        log.warning("Email not sent: %s", exc)
-        return False
-    return True
+        last_error = f"couldn't send via {_env('SMTP_HOST', 'smtp.gmail.com')}: {type(exc).__name__}: {exc}"
+    else:
+        last_error = ""
+        return True
+    log.warning("Email not sent: %s", last_error)
+    return False
 
 
 def send_to_user(to, subject, text):
@@ -63,8 +80,12 @@ def send_to_user(to, subject, text):
     return _send(_sender(), to, subject, text)
 
 
+def admin_address():
+    return _env("ADMIN_EMAIL") or _env("SMTP_USER")
+
+
 def send_to_admin(subject, text, reply_to=None):
     """Email the app's admin (ADMIN_EMAIL, or the sending account). Returns True if accepted."""
     if not admin_email_enabled():
         return False
-    return _send(_sender(), _env("ADMIN_EMAIL") or _env("SMTP_USER"), subject, text, reply_to=reply_to)
+    return _send(_sender(), admin_address(), subject, text, reply_to=reply_to)

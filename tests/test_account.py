@@ -134,7 +134,31 @@ class TestForgotPassword:
         set_email(db, "gardener", "gardener@example.com")
         client.post("/auth/forgot", data={"who": "gardener"})
         assert db.all("SELECT * FROM password_resets") == []
-        assert [a["item_name"] for a in activity(db, "password_reset_request")] == ["email not sent"]
+        assert [a["item_name"] for a in activity(db, "password_reset_request")] == \
+            ["email not set up (SMTP_USER and SMTP_PASSWORD aren't set on this deployment)"]
+
+    def test_a_failed_send_records_why_for_the_admin(self, app, client, db, monkeypatch):
+        monkeypatch.setenv("SMTP_USER", "gardenpal.app@example.com")
+        monkeypatch.setenv("SMTP_PASSWORD", "wrong")
+
+        class RefusingSMTP:
+            def __init__(self, *a, **kw): pass
+            def __enter__(self): return self
+            def __exit__(self, *exc): return False
+            def starttls(self, context=None): pass
+            def login(self, user, password):
+                raise emailer.smtplib.SMTPAuthenticationError(535, b"Username and Password not accepted")
+
+        monkeypatch.setattr(emailer.smtplib, "SMTP", RefusingSMTP)
+        signup(app.test_client(), "gardener")
+        set_email(db, "gardener", "gardener@example.com")
+        client.post("/auth/forgot", data={"who": "gardener"})
+        reason = activity(db, "password_reset_request")[0]["item_name"]
+        assert reason.startswith("send failed: the mail server refused the login") and "not accepted" in reason
+        db.run("UPDATE users SET is_admin = 1 WHERE username = 'gardener'")
+        admin = app.test_client()
+        admin.post("/auth/login", data={"username": "gardener", "password": "password123"})
+        assert "Why: send failed: the mail server refused the login" in admin.get("/tools").data.decode()
 
     def test_at_most_three_links_an_hour(self, app, client, db, outbox):
         signup(app.test_client(), "gardener")
@@ -423,6 +447,12 @@ class TestSmtp:
         emailer.send_to_admin("Request", "Body")
         assert fake_smtp[1].messages[0]["To"] == "owner@example.com"
 
+    def test_gmail_app_password_spaces_are_removed(self, monkeypatch, fake_smtp):
+        monkeypatch.setenv("SMTP_USER", "gardenpal.app@example.com")
+        monkeypatch.setenv("SMTP_PASSWORD", "abcd efgh ijkl mnop")
+        emailer.send_to_user("someone@example.com", "Hello", "Body")
+        assert fake_smtp[0].steps[1] == ("login", "gardenpal.app@example.com", "abcdefghijklmnop")
+
     def test_off_without_settings(self, fake_smtp):
         assert not emailer.send_to_user("someone@example.com", "Hello", "Body")
         assert not emailer.send_to_admin("Hello", "Body")
@@ -437,3 +467,33 @@ class TestSmtp:
 
         monkeypatch.setattr(type(emailer.smtplib.SMTP("h", 1)), "login", refuse)
         assert emailer.send_to_user("someone@example.com", "Hello", "Body") is False
+
+
+class TestAdminTestEmail:
+    def test_sends_and_reports(self, user_client, db, outbox):
+        db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
+        page = user_client.post("/admin/test-email", follow_redirects=True).data.decode()
+        assert "Test email sent to owner@example.com" in page
+        assert [m["to"] for m in outbox] == ["owner@example.com"]
+
+    def test_reports_missing_settings(self, user_client, db):
+        db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
+        page = user_client.post("/admin/test-email", follow_redirects=True).data.decode()
+        assert "add SMTP_USER and SMTP_PASSWORD in Vercel" in page
+
+    def test_reports_why_it_failed(self, user_client, db, monkeypatch):
+        db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
+        monkeypatch.setenv("SMTP_USER", "gardenpal.app@example.com")
+        monkeypatch.setenv("SMTP_PASSWORD", "app-password")
+
+        def failing(*a, **kw):
+            emailer.last_error = "couldn't send via smtp.gmail.com: TimeoutError: timed out"
+            return False
+
+        monkeypatch.setattr(emailer, "_send", failing)
+        page = user_client.post("/admin/test-email", follow_redirects=True).data.decode()
+        assert "Test email failed: couldn&#39;t send via smtp.gmail.com: TimeoutError" in page
+
+    def test_not_for_other_users(self, user_client, outbox):
+        user_client.post("/admin/test-email")
+        assert outbox == []

@@ -741,9 +741,19 @@ self.addEventListener('fetch', function(e) {
                 " AND logged_at > ?",
                 (user["id"], (now - timedelta(hours=1)).isoformat(timespec="seconds")),
             ).fetchone()["n"]
+            if sent:
+                outcome = "email sent"
+            elif not user["email"]:
+                outcome = "no email on account"
+            elif not _emailer.user_email_enabled():
+                outcome = "email not set up (SMTP_USER and SMTP_PASSWORD aren't set on this deployment)"
+            elif recent >= _RESETS_PER_HOUR:
+                outcome = "too many requests this hour"
+            else:
+                outcome = "send failed: " + (_emailer.last_error or "unknown error")
             if logged < _RESETS_PER_HOUR:
                 _log_activity(db, user["id"], "password_reset_email" if sent else "password_reset_request",
-                              "email sent" if sent else ("no email on account" if not user["email"] else "email not sent"))
+                              outcome[:300])
                 db.commit()
         return render_template("forgot_password.html", sent=True)
 
@@ -771,6 +781,20 @@ self.addEventListener('fetch', function(e) {
                 flash("Password updated. Log in with your new password.")
                 return redirect(url_for("login"))
         return render_template("reset_password.html", invalid=False, username=reset["username"])
+
+    @app.route("/admin/test-email", methods=["POST"])
+    @login_required
+    def admin_test_email():
+        if not g.user.get("is_admin"):
+            return redirect(url_for("tools"))
+        if not _emailer.admin_email_enabled():
+            flash("Email isn't set up on this deployment: add SMTP_USER and SMTP_PASSWORD in Vercel, then redeploy.")
+        elif _emailer.send_to_admin("GardenPal test email",
+                                    "This is a test from the GardenPal admin tab. Email is working.\n"):
+            flash(f"Test email sent to {_emailer.admin_address()}. Check its inbox (and spam).")
+        else:
+            flash("Test email failed: " + (_emailer.last_error or "unknown error"))
+        return redirect(url_for("tools") + "#admin-account-activity")
 
     @app.route("/settings/email", methods=["POST"])
     @login_required

@@ -759,3 +759,14 @@ def test_email_setting_works_like_location(logged_in, db):
     assert db.one("SELECT email FROM users WHERE username = 'tester'")["email"] == "tester@example.com"
     page.locator("#email-section").screenshot(path="test-results/settings-email.png")
     assert page.js_errors == [] and page.dialogs == []
+
+
+def test_admin_send_test_email(logged_in, db, outbox):
+    page = logged_in
+    db.run("UPDATE users SET is_admin = 1 WHERE username = 'tester'")
+    page.goto("/tools")
+    page.click("#tab-admin")
+    page.click("#test-email-btn")
+    page.wait_for_selector("text=Test email sent to owner@example.com")
+    assert [m["subject"] for m in outbox] == ["GardenPal test email"]
+    assert page.js_errors == [] and page.dialogs == []
