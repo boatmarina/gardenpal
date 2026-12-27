@@ -160,7 +160,8 @@ def identify_plant_from_image(file_storage, provider: str = "plantid", location:
     return _identify_via_plantid(file_storage, location)
 
 
-_DEFAULT_LOCATION = "Pacific Northwest"
+# Used when the user hasn't set a location: no region is assumed.
+_DEFAULT_LOCATION = "a typical temperate climate (the user's region is unknown)"
 
 
 def _effective_location(location: Optional[str]) -> str:
@@ -172,6 +173,8 @@ def _location_hint(location: Optional[str]) -> str:
     return (
         f"The photo was taken in {loc}. "
         "Prefer species common to this region when confidence is similar."
+        if (location or "").strip() else
+        "The photo's location is unknown."
     )
 
 
@@ -187,7 +190,8 @@ def _claude_system(location: Optional[str]) -> str:
 def _make_details_prompt(query: str, location: Optional[str]) -> str:
     loc = _effective_location(location)
     bloom_hint = f"when it blooms in {loc}, e.g. 'June to August'"
-    native_note = f"true only if native to {loc}; null if uncertain"
+    native_note = (f"true only if native to {loc}; null if uncertain" if (location or "").strip()
+                   else "null, because the user's region is unknown")
     evergreen_note = f"as it behaves in {loc} conditions; empty string if unknown or not applicable (e.g. annual)"
     desc_note = f"what it looks like, what it's known for, and any notable growing tips for {loc}. No markdown."
     return (
@@ -813,7 +817,7 @@ def generate_plant_suggestions_batch(
     if not api_key:
         return None, "ANTHROPIC_API_KEY not set"
 
-    loc = (location or "").strip() or "Pacific Northwest"
+    loc = _effective_location(location)
     context = _build_suggestion_context(loc, existing_names, edible_names, recent_suggestions, planted_ornamental_names, count)
     fields = _SUGGESTION_FIELDS.replace("{loc}", loc)
     prompt = (

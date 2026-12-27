@@ -1,11 +1,14 @@
 from datetime import datetime
 import io
 import re
+from urllib.parse import urlparse
 
 import pytest
 from PIL import Image
 
 from tests.test_ai_actions import fake_ai, reply, tool_call  # noqa: F401 (fixture)
+from tests.test_account import outbox  # noqa: F401 (fixture)
+from tests.conftest import signup
 from tests.test_garden import AJAX
 
 
@@ -611,3 +614,89 @@ def test_admin_sees_ai_cost_panel(logged_in, db):
     assert overflow <= 0, f"panel is {overflow}px wider than the screen"
     panel.screenshot(path="test-results/admin-ai-cost.png")
     assert page.js_errors == []
+
+
+def test_forgot_password_by_email(page, app, db, outbox):
+    """Log in page → Forgot password → email link → new password → log in with it."""
+    api = app.test_client()
+    signup(api, "forgetful")
+    db.run("UPDATE users SET email = 'forgetful@example.com' WHERE username = 'forgetful'")
+    page.goto("/auth/login")
+    page.click("text=Forgot password?")
+    page.fill("input[name=who]", "forgetful@example.com")
+    page.click("button:has-text('Send reset link')")
+    page.wait_for_selector("#forgot-sent")
+    page.screenshot(path="test-results/forgot-sent.png")
+    link = re.search(r"/auth/reset/\S+", outbox[0]["text"]).group(0)
+
+    page.goto(link)
+    page.fill("input[name=password]", "brand-new-pass")
+    page.fill("input[name=confirm_password]", "brand-new-pass")
+    page.screenshot(path="test-results/reset-form.png")
+    page.click("button:has-text('Save password')")
+    page.wait_for_url(lambda url: urlparse(url).path == "/auth/login", wait_until="domcontentloaded")
+    assert page.get_by_text("Password updated").is_visible()
+    page.fill("input[name=username]", "forgetful")
+    page.fill("input[name=password]", "brand-new-pass")
+    page.click("button[type=submit]")
+    page.wait_for_url(lambda url: urlparse(url).path == "/", wait_until="domcontentloaded")
+    assert page.js_errors == [] and page.dialogs == []
+
+
+def test_location_card_confirm(logged_in, db):
+    page = logged_in
+    db.run("UPDATE users SET location = 'Leeds, GB' WHERE username = 'tester'")
+    page.goto("/")
+    card = page.locator("#loc-card")
+    assert card.get_by_text("Gardening in Leeds, GB?").is_visible()
+    card.screenshot(path="test-results/location-card.png")
+    page.click("#loc-card-yes")
+    card.wait_for(state="detached")
+    page.reload()
+    assert page.locator("#loc-card").count() == 0
+    assert db.one("SELECT location_confirmed FROM users WHERE username = 'tester'")["location_confirmed"] == 1
+    assert page.js_errors == []
+
+
+def test_location_card_change(logged_in, db):
+    page = logged_in
+    db.run("UPDATE users SET location = 'Leeds, GB' WHERE username = 'tester'")
+    page.goto("/")
+    page.click("#loc-card-change")
+    assert page.evaluate("document.activeElement.id") == "loc-card-input"
+    page.fill("#loc-card-input", "Austin, TX")
+    page.locator("#loc-card-form button[type=submit]").click()
+    page.locator("#loc-card").wait_for(state="detached")
+    row = db.one("SELECT location, location_confirmed FROM users WHERE username = 'tester'")
+    assert (row["location"], row["location_confirmed"]) == ("Austin, TX", 1)
+    assert page.js_errors == [] and page.dialogs == []
+
+
+def test_location_card_asks_when_unknown(logged_in, db):
+    page = logged_in
+    page.goto("/")
+    card = page.locator("#loc-card")
+    assert card.get_by_text("Where do you garden?").is_visible()
+    assert page.locator("#loc-card-form").is_visible()
+    page.fill("#loc-card-input", "Portland, OR")
+    page.locator("#loc-card-form button[type=submit]").click()
+    card.wait_for(state="detached")
+    assert db.one("SELECT location FROM users WHERE username = 'tester'")["location"] == "Portland, OR"
+    assert page.js_errors == []
+
+
+def test_privacy_page_and_request(logged_in, db):
+    page = logged_in
+    page.goto("/tools")
+    page.click("#privacy-link")
+    page.wait_for_url(lambda url: urlparse(url).path == "/privacy", wait_until="domcontentloaded")
+    overflow = page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")
+    assert overflow <= 0, f"page is {overflow}px wider than the screen"
+    page.screenshot(path="test-results/privacy.png", full_page=True)
+    page.select_option("select[name=kind]", "export")
+    page.fill("input[name=contact_email]", "tester@example.com")
+    page.click("#privacy-contact button[type=submit]")
+    page.wait_for_selector("#privacy-sent")
+    row = db.one("SELECT kind, username, contact_email FROM privacy_requests")
+    assert (row["kind"], row["username"], row["contact_email"]) == ("export", "tester", "tester@example.com")
+    assert page.js_errors == [] and page.dialogs == []

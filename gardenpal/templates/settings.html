@@ -38,7 +38,7 @@
         {% if loc %}
           <span style="font-size:0.88rem;font-weight:600;flex:1">{{ loc }}</span>
         {% else %}
-          <span style="font-size:0.88rem;font-weight:600;flex:1;color:var(--muted)">Pacific Northwest <span style="font-weight:400;font-size:0.78rem">(default)</span></span>
+          <span style="font-size:0.88rem;font-weight:600;flex:1;color:var(--muted)">Not set</span>
         {% endif %}
         <button type="button"
                 onclick="document.getElementById('loc-display').hidden=true;document.getElementById('loc-form').hidden=false;document.getElementById('loc-input').focus()"
@@ -47,7 +47,7 @@
       <form id="loc-form" method="post" action="{{ url_for('set_location') }}" hidden
             style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:8px">
         <label style="flex:1;margin:0;min-width:180px">
-          <input id="loc-input" type="text" name="location" placeholder="e.g. Pacific Northwest"
+          <input id="loc-input" type="text" name="location" placeholder="e.g. Austin, TX"
                  value="{{ loc or '' }}"
                  style="display:block;width:100%" autocomplete="off" />
         </label>
@@ -55,6 +55,21 @@
         <button type="button"
                 onclick="document.getElementById('loc-form').hidden=true;document.getElementById('loc-display').hidden=false"
                 style="background:none;border:none;color:var(--muted);font-size:0.82rem;cursor:pointer;font-family:inherit;padding:8px 0">Cancel</button>
+      </form>
+    </section>
+
+    <section class="panel" style="margin-bottom:16px" id="email-section">
+      <h2 style="margin-bottom:4px">Email</h2>
+      <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
+        Used only to send you a link if you forget your password.
+      </p>
+      <form method="post" action="{{ url_for('set_email') }}" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
+        <label style="flex:1;margin:0;min-width:180px">
+          <input id="email-input" type="email" name="email" placeholder="you@example.com"
+                 value="{{ current_user.email or '' }}" autocomplete="email" autocapitalize="none"
+                 style="display:block;width:100%" />
+        </label>
+        <button type="submit" class="button" style="white-space:nowrap">Save</button>
       </form>
     </section>
 
@@ -403,6 +418,64 @@
         </div>
       {% else %}
         <p style="font-size:0.83rem;color:var(--muted);text-align:center;padding:16px 0">No bed activity yet.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if privacy_requests is defined %}
+    <section class="panel" style="margin-bottom:16px" id="admin-privacy-requests">
+      <h2 style="margin-bottom:4px">Privacy requests</h2>
+      <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
+        Sent from the privacy page.
+        {% if not admin_email_enabled %}Email alerts are off until SMTP_USER and SMTP_PASSWORD are set.{% endif %}
+      </p>
+      {% if privacy_requests %}
+      <div style="max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
+        {% for r in privacy_requests %}
+        {% set colour = '#B71C1C' if r.kind == 'delete' else ('#1565C0' if r.kind == 'export' else '#4A5E48') %}
+        <div style="padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span style="font-size:0.65rem;font-weight:700;color:#fff;background:{{ colour }};border-radius:999px;padding:1px 7px">{{ privacy_kinds.get(r.kind, r.kind) }}</span>
+            <span style="font-size:0.78rem;font-weight:600">{{ r.username or '(not signed in)' }}</span>
+            <span style="font-size:0.7rem;color:var(--muted);margin-left:auto">{{ r.created_at[:16].replace('T', ' ') }}</span>
+          </div>
+          {% if r.contact_email %}<div style="font-size:0.75rem;margin-top:3px"><a href="mailto:{{ r.contact_email }}" style="color:var(--green-mid)">{{ r.contact_email }}</a></div>{% endif %}
+          {% if r.message %}<div style="font-size:0.8rem;margin-top:4px;white-space:pre-wrap;word-break:break-word">{{ r.message }}</div>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+        <p style="font-size:0.83rem;color:var(--muted);text-align:center;padding:16px 0">No privacy requests yet.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if account_activity is defined %}
+    <section class="panel" style="margin-bottom:16px" id="admin-account-activity">
+      <h2 style="margin-bottom:4px">Password resets &amp; location</h2>
+      <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
+        "Needs you" means someone asked to reset a password but no email could be sent; reset it from their user page.
+      </p>
+      {% if account_activity %}
+      <div style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
+        {% for a in account_activity %}
+        {% set label, colour = {
+            'password_reset_request': ('Needs you', '#B71C1C'),
+            'password_reset_email': ('Reset link sent', '#1565C0'),
+            'password_reset_done': ('Password reset', '#2E7D32'),
+            'location_confirmed': ('Location confirmed', '#4A5E48'),
+            'location_changed_home': ('Location changed', '#6D4C41'),
+          }.get(a.action, (a.action, '#666')) %}
+        <div style="display:flex;align-items:center;gap:8px;padding:6px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+          <span style="font-size:0.65rem;font-weight:700;color:#fff;background:{{ colour }};border-radius:999px;padding:1px 7px;white-space:nowrap">{{ label }}</span>
+          <span style="font-size:0.78rem;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ a.username }}</span>
+          {% if a.action.startswith('location') and a.item_name %}<span style="font-size:0.72rem;color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ a.item_name }}</span>{% endif %}
+          <span style="font-size:0.7rem;color:var(--muted);margin-left:auto;white-space:nowrap">{{ a.logged_at[:16].replace('T', ' ') }}</span>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+        <p style="font-size:0.83rem;color:var(--muted);text-align:center;padding:16px 0">Nothing yet.</p>
       {% endif %}
     </section>
     {% endif %}
@@ -820,7 +893,8 @@
   {% endif %}
 
   <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:24px;padding-top:20px;border-top:1px solid var(--border)">
-    <span style="font-size:0.82rem;color:var(--muted)">Signed in as <strong style="color:var(--text)">{{ current_user.username }}</strong></span>
+    <span style="font-size:0.82rem;color:var(--muted)">Signed in as <strong style="color:var(--text)">{{ current_user.username }}</strong>
+      · <a href="{{ url_for('privacy') }}" id="privacy-link" style="color:var(--muted)">Privacy</a></span>
     <form method="post" action="{{ url_for('logout') }}" style="margin:0">
       <button type="submit" class="button button-secondary" style="font-size:0.78rem;padding:5px 14px">Log out</button>
     </form>

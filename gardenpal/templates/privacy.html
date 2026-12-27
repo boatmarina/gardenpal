@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}Privacy · GardenPal{% endblock %}
+
+{% block content %}
+  <div class="hero" style="padding-bottom:16px">
+    <h1 class="hero-title">Privacy.</h1>
+    <p class="hero-sub">What GardenPal keeps, who else sees it, and how to get it deleted.</p>
+  </div>
+
+  <section class="panel privacy-note" style="margin-bottom:16px">
+    <h2>What GardenPal stores</h2>
+    <ul>
+      <li><strong>Your account:</strong> username, a scrambled (hashed) version of your password, and your email address if you add one.</li>
+      <li><strong>Your garden:</strong> plants, zones and beds, notes, growth logs, watering and fertilizing dates, and the photos you upload.</li>
+      <li><strong>Your location:</strong> the place you set in Settings. On your first visit it's guessed from your internet connection (city level), and you can change it at any time.</li>
+      <li><strong>How you use the app:</strong> things like when you log in and which features you use, so the app can be improved. GardenPal doesn't use advertising trackers.</li>
+    </ul>
+
+    <h2>Services that receive your data</h2>
+    <p>Some features need outside services. They receive only what the feature needs:</p>
+    <ul>
+      <li><strong>Anthropic (Claude)</strong> powers the garden assistant, home-screen tips, plant details and suggestions. It receives the question you ask together with the relevant garden details (plants, notes, dates and your location), and the photos you ask it to identify.</li>
+      <li><strong>Plant.id</strong> (by Kindwise), or <strong>Google Gemini</strong> if you choose it in Settings, receives photos you ask to identify.</li>
+      <li><strong>OCR.space</strong> receives photos of plant labels you scan.</li>
+      <li><strong>Perenual</strong> and <strong>iNaturalist</strong> receive plant names, to find photos and growing details.</li>
+      <li><strong>Open-Meteo</strong> receives your location, to show the weather.</li>
+      <li><strong>Vercel</strong> (hosting) and <strong>Supabase</strong> (database and photo storage) run the app and store your data.</li>
+    </ul>
+    <p>GardenPal doesn't sell your data or share it with advertisers.</p>
+
+    <h2>Who else can see your garden</h2>
+    <ul>
+      <li>People you share a garden with, once you've both confirmed the share.</li>
+      <li>The person who runs GardenPal, who can view accounts to fix problems and answer requests.</li>
+    </ul>
+
+    <h2>Your choices</h2>
+    <ul>
+      <li>Change or clear your location and email address in Settings.</li>
+      <li>Ask for a copy of your data, or for your account and everything in it to be deleted, using the form below.</li>
+    </ul>
+  </section>
+
+  <section class="panel" style="margin-bottom:16px" id="privacy-contact">
+    <h2 style="margin-bottom:6px">Ask a question or make a request</h2>
+    {% if sent %}
+      <p id="privacy-sent" style="margin:0;font-size:0.9rem;line-height:1.5">
+        Thanks, your request has been sent. You'll hear back by email if you gave an address.
+      </p>
+    {% else %}
+    {% set f = form or {} %}
+    <form method="post" class="stack">
+      <label>
+        What would you like?
+        <select name="kind">
+          {% for value, label in kinds.items() %}
+          <option value="{{ value }}" {% if f.get('kind') == value %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>
+        Message <span class="muted" style="font-weight:400">(optional for copy and delete requests)</span>
+        <textarea name="message" rows="4" maxlength="4000">{{ f.get('message', '') }}</textarea>
+      </label>
+      <label>
+        Your email
+        {% if current_user %}<span class="muted" style="font-weight:400">(for a reply)</span>{% endif %}
+        <input type="email" name="contact_email" autocomplete="email" autocapitalize="none"
+               value="{{ f.get('contact_email') or (current_user.email if current_user and current_user.email else '') }}"
+               {% if not current_user %}required{% endif %} />
+      </label>
+      {% if current_user %}
+      <p class="muted" style="margin:0;font-size:0.78rem">Sent as <strong>{{ current_user.username }}</strong>.</p>
+      {% endif %}
+      <button type="submit" style="margin-top:4px">Send</button>
+    </form>
+    {% endif %}
+  </section>
+
+  <p class="muted" style="font-size:0.78rem;margin:0 0 16px">
+    {% if current_user %}<a href="{{ url_for('tools') }}" style="color:var(--muted)">Back to Settings</a>
+    {% else %}<a href="{{ url_for('login') }}" style="color:var(--muted)">Back to log in</a>{% endif %}
+  </p>
+{% endblock %}

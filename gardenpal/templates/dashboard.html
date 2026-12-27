@@ -6,6 +6,35 @@
     <p class="hero-sub">Save plants you love. Track what you grow. Remember how it went.</p>
   </div>
 
+  {% if current_user and not current_user.location_confirmed %}
+  <!-- One-time location check: tips and plant details depend on it -->
+  <div id="loc-card" class="card" style="padding:14px 16px;margin-bottom:16px" data-location="{{ current_user.location or '' }}">
+    <div id="loc-card-ask">
+      <div style="font-size:0.92rem;font-weight:600;margin-bottom:3px" id="loc-card-title">
+        {% if current_user.location %}Gardening in {{ current_user.location }}?{% else %}Where do you garden?{% endif %}
+      </div>
+      <div class="muted" style="font-size:0.8rem;line-height:1.45;margin-bottom:10px">
+        {% if current_user.location %}This was guessed from your connection. Tips and plant details are tailored to it.
+        {% else %}Add a city or region so tips and plant details fit your climate.{% endif %}
+      </div>
+      {% if current_user.location %}
+      <div style="display:flex;gap:8px" id="loc-card-buttons">
+        <button type="button" class="button" id="loc-card-yes" onclick="locCardConfirm()" style="font-size:0.8rem;padding:6px 16px">Yes</button>
+        <button type="button" class="button button-secondary" id="loc-card-change" onclick="locCardShowForm()" style="font-size:0.8rem;padding:6px 16px">Change</button>
+      </div>
+      {% endif %}
+    </div>
+    <form id="loc-card-form" {% if current_user.location %}hidden{% endif %} onsubmit="locCardSave(event)"
+          style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <input id="loc-card-input" type="text" name="location" placeholder="e.g. Austin, TX" maxlength="120"
+             value="{{ current_user.location or '' }}" autocomplete="off" required
+             style="flex:1;min-width:160px" />
+      <button type="submit" class="button" style="font-size:0.8rem;padding:6px 16px">Save</button>
+    </form>
+    <div id="loc-card-error" hidden style="font-size:0.78rem;color:#B71C1C;margin-top:6px"></div>
+  </div>
+  {% endif %}
+
   <!-- Home garden assistant -->
   <div id="home-chat-card" class="card" style="padding:0;margin-bottom:20px;overflow:hidden">
     <button id="home-chat-toggle" type="button" aria-expanded="true" aria-controls="home-chat-panel"
@@ -1376,6 +1405,47 @@ function tipNav(dir) {
     _renderTip();
   }
 })();
+
+// ── Location check card ────────────────────────────────────────────────
+function locCardDone() {
+  var card = document.getElementById('loc-card');
+  if (card) card.remove();
+}
+function locCardError(msg) {
+  var el = document.getElementById('loc-card-error');
+  el.textContent = msg;
+  el.hidden = false;
+}
+function locCardConfirm() {
+  fetch('/settings/location/confirm', {method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}})
+    .then(function(r) { if (!r.ok) throw new Error(); locCardDone(); })
+    .catch(function() { locCardError("Couldn't save. Please try again."); });
+}
+function locCardShowForm() {
+  document.getElementById('loc-card-buttons').hidden = true;
+  document.getElementById('loc-card-form').hidden = false;
+  var input = document.getElementById('loc-card-input');
+  input.focus();
+  input.select();
+}
+function locCardSave(ev) {
+  ev.preventDefault();
+  var card = document.getElementById('loc-card');
+  var value = document.getElementById('loc-card-input').value.trim();
+  if (!value) return;
+  var body = new FormData();
+  body.append('location', value);
+  body.append('source', 'home');
+  fetch('/settings/location', {method: 'POST', body: body, headers: {'X-Requested-With': 'XMLHttpRequest'}})
+    .then(function(r) { if (!r.ok) throw new Error(); return r.json(); })
+    .then(function() {
+      var changed = value !== card.getAttribute('data-location');
+      locCardDone();
+      // Tips written for another place are out of date now.
+      if (changed && document.getElementById('tips-section') && typeof loadTips === 'function') loadTips(true);
+    })
+    .catch(function() { locCardError("Couldn't save. Please try again."); });
+}
 
 function loadTips(forceRefresh) {
   if (tipsLoaded && !forceRefresh) return;

@@ -1643,3 +1643,9 @@ button.tag-chip-close:hover { opacity: 1; }
   color: var(--fg);
   margin: 0;
 }
+
+/* Privacy note */
+.privacy-note h2 { font-size: 1rem; margin: 20px 0 6px; }
+.privacy-note h2:first-child { margin-top: 0; }
+.privacy-note ul { margin: 0 0 8px; padding-left: 18px; }
+.privacy-note li, .privacy-note p { font-size: 0.86rem; line-height: 1.55; margin: 0 0 6px; }

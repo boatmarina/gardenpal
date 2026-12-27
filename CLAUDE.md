@@ -28,7 +28,7 @@ The user should not be the first person to find a bug in a fix. Verify every cha
 
 **What tests can't cover:** real iOS behaviour — the keyboard, safe-area insets, standalone PWA mode, and some Safari-only CSS such as sticky positioning. For changes in these areas, tell the user explicitly that the fix is unverified on a real device and what to check, rather than presenting it as done.
 
-**Test layout:** `tests/conftest.py` (fixtures: `client`, `user_client`, `db`, `signup()`), `test_auth_and_pages.py`, `test_garden.py` (Edibles and growth log), `test_library_yard_settings.py` (Ornamentals, Yard, Settings, shared gardens, chat), `test_beds.py` (beds and containers in yard zones), `test_ai_actions.py` (AI assistant tool calls and streamed home-screen tips; its `fake_ai` fixture replaces the Anthropic client with scripted responses, and `stream_chunks` feeds `messages.stream()`, so new assistant tools can be tested end to end), `test_ai_usage.py` (token logging and the admin AI-cost panel), `test_fertilization.py` (pure date logic), and `tests/browser/` (Playwright tests against a live local server in an iPhone viewport, run in Chromium and WebKit, which fail on any JS error or unexpected alert; failure screenshots go to `test-results/`). WebKit isn't installed in cloud sessions, so those runs skip locally and run in CI. The network is blocked and API keys are unset in tests, so AI and lookup calls take their "not configured" paths.
+**Test layout:** `tests/conftest.py` (fixtures: `client`, `user_client`, `db`, `signup()`), `test_auth_and_pages.py`, `test_garden.py` (Edibles and growth log), `test_library_yard_settings.py` (Ornamentals, Yard, Settings, shared gardens, chat), `test_beds.py` (beds and containers in yard zones), `test_ai_actions.py` (AI assistant tool calls and streamed home-screen tips; its `fake_ai` fixture replaces the Anthropic client with scripted responses, and `stream_chunks` feeds `messages.stream()`, so new assistant tools can be tested end to end), `test_ai_usage.py` (token logging and the admin AI-cost panel), `test_account.py` (password reset, email setting, privacy page, home-screen location check; its `outbox` fixture turns email on and captures what would be sent), `test_fertilization.py` (pure date logic), and `tests/browser/` (Playwright tests against a live local server in an iPhone viewport, run in Chromium and WebKit, which fail on any JS error or unexpected alert; failure screenshots go to `test-results/`). WebKit isn't installed in cloud sessions, so those runs skip locally and run in CI. The network is blocked and API keys are unset in tests, so AI and lookup calls take their "not configured" paths.
 
 ## Database
 
@@ -39,6 +39,10 @@ Production is Postgres (Supabase) via pg8000, behind a SQLite-style adapter in `
 ## AI calls
 
 Create Claude clients with `metered_client(api_key=...)` from `gardenpal/ai_usage.py` (`_metered_client` in `web.py`), never `anthropic.Anthropic(...)` directly, so each call's tokens are logged to `ai_usage_log` for the admin cost panel. When switching to a new model, add its price to `AI_PRICES_PER_MTOK`; the panel warns about models without one.
+
+## Email
+
+`gardenpal/emailer.py` sends over SMTP (Gmail by default) when `SMTP_USER` and `SMTP_PASSWORD` (a Gmail app password) are set in Vercel; `ADMIN_EMAIL` and `EMAIL_FROM` are optional. Without them, password-reset and privacy requests still land in the admin tab. Never put addresses or passwords in code.
 
 ## What's New changelog
 

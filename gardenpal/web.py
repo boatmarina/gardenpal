@@ -21,6 +21,7 @@ from werkzeug.utils import secure_filename
 
 from gardenpal.plant_lookup import extract_plant_name_from_label_image, extract_plant_name_from_text, extract_text_from_image, fetch_photos_for_suggestion, generate_plant_suggestion, generate_plant_suggestions_batch, identify_plant_from_image, lookup_plant_details, lookup_plant_image, lookup_plant_photos, resolve_scientific_name
 from gardenpal.ai_usage import estimate_cost as _estimate_ai_cost, flush_ai_usage as _flush_ai_usage, metered_client as _metered_client
+from gardenpal import emailer as _emailer
 from gardenpal.fertilization_logic import compute_next_fertilization_date as _compute_fert_date, is_planned_stale as _is_planned_stale_fn, note_implies_not_needed as _note_implies_not_needed_fn, parse_ai_fertilization_response as _parse_ai_fert_response, resolve_effective_fert_date as _resolve_eff_fert_date
 
 # When this server process started, so slow tip refreshes on a cold start can be told apart.
@@ -301,6 +302,12 @@ def create_app() -> Flask:
     # WHATS_NEW_VERSION is the newest published (non-draft) entry, so drafts never count as "seen".
     WHATS_NEW_CHANGELOG = [
         {
+            "version": "2026-12-b",
+            "title": "Reset a forgotten password",
+            "body": "Add your email address in Settings, and if you ever forget your password, tap \"Forgot password?\" on the log-in page to get a reset link.",
+            "draft": True,
+        },
+        {
             "version": "2026-11-a",
             "title": "Track the beds and containers in each zone",
             "body": "Open any zone in the Yard tab to see its beds and containers. Record the type, size, sun exposure, soil and amendments for each one, and add dated notes that also show up in the growth log of every plant in that bed.",
@@ -527,10 +534,10 @@ self.addEventListener('fetch', function(e) {
         g.real_admin = None
         if user_id is not None:
             db = get_db()
-            real_user = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, whats_new_seen, fertilization_tracking FROM users WHERE id = ?", (user_id,)).fetchone()
+            real_user = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, location_confirmed, email, whats_new_seen, fertilization_tracking FROM users WHERE id = ?", (user_id,)).fetchone()
             impersonating_id = session.get("impersonating_id")
             if impersonating_id and real_user and real_user["is_admin"]:
-                impersonated = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, whats_new_seen, fertilization_tracking FROM users WHERE id = ?", (impersonating_id,)).fetchone()
+                impersonated = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, location_confirmed, email, whats_new_seen, fertilization_tracking FROM users WHERE id = ?", (impersonating_id,)).fetchone()
                 if impersonated:
                     g.real_admin = real_user
                     g.user = impersonated
@@ -545,7 +552,7 @@ self.addEventListener('fetch', function(e) {
                     if detected:
                         db.execute("UPDATE users SET location = ? WHERE id = ?", (detected, g.user["id"]))
                         db.commit()
-                        g.user = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, whats_new_seen, fertilization_tracking FROM users WHERE id = ?", (g.user["id"],)).fetchone()
+                        g.user = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, location_confirmed, email, whats_new_seen, fertilization_tracking FROM users WHERE id = ?", (g.user["id"],)).fetchone()
 
         # Compute What's New entries now (before render) and immediately mark seen in DB.
         # This prevents the dialog re-appearing on refresh when the client-side dismiss fetch fails.
@@ -585,8 +592,13 @@ self.addEventListener('fetch', function(e) {
             username = request.form.get("username", "").strip()
             password = request.form.get("password", "")
             confirm_password = request.form.get("confirm_password", "")
+            email = request.form.get("email", "").strip()
             db = get_db()
 
+            email_error = _email_problem(db, email)
+            if email_error:
+                flash(email_error)
+                return render_template("signup.html")
             if len(username) < 3:
                 flash("Username must be at least 3 characters.")
                 return render_template("signup.html")
@@ -603,8 +615,8 @@ self.addEventListener('fetch', function(e) {
                 return render_template("signup.html")
 
             db.execute(
-                "INSERT INTO users (username, password_hash, whats_new_seen, created_at) VALUES (?, ?, ?, ?)",
-                (username, generate_password_hash(password), WHATS_NEW_VERSION, datetime.utcnow().isoformat(timespec="seconds")),
+                "INSERT INTO users (username, password_hash, email, whats_new_seen, created_at) VALUES (?, ?, ?, ?, ?)",
+                (username, generate_password_hash(password), email.lower() or None, WHATS_NEW_VERSION, datetime.utcnow().isoformat(timespec="seconds")),
             )
             db.commit()
 
@@ -650,6 +662,201 @@ self.addEventListener('fetch', function(e) {
             return redirect(url_for("dashboard"))
 
         return render_template("login.html")
+
+    _EMAIL_RE = __import__("re").compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    _RESET_LINK_HOURS = 1
+    _RESETS_PER_HOUR = 3
+
+    def _email_problem(db, email, user_id=None):
+        """A message saying why `email` can't be saved, or None if it's fine (blank is fine)."""
+        if not email:
+            return None
+        if len(email) > 254 or not _EMAIL_RE.match(email):
+            return "That doesn't look like an email address."
+        clash = db.execute(
+            "SELECT id FROM users WHERE lower(email) = lower(?) AND id != ?", (email, user_id or 0)
+        ).fetchone()
+        if clash:
+            return "That email address is already used by another account."
+        return None
+
+    def _hash_reset_token(token):
+        return hashlib.sha256(token.encode()).hexdigest()
+
+    def _external_url(endpoint, **values):
+        base = os.environ.get("APP_BASE_URL", "").strip().rstrip("/")
+        if base:
+            return base + url_for(endpoint, **values)
+        return url_for(endpoint, _external=True, _scheme="https" if os.environ.get("VERCEL") else None, **values)
+
+    def _valid_reset(db, token):
+        if not token or len(token) > 200:
+            return None
+        return db.execute(
+            "SELECT r.id, r.user_id, u.username FROM password_resets r JOIN users u ON u.id = r.user_id"
+            " WHERE r.token_hash = ? AND r.used_at IS NULL AND r.expires_at > ?",
+            (_hash_reset_token(token), datetime.utcnow().isoformat(timespec="seconds")),
+        ).fetchone()
+
+    @app.route("/auth/forgot", methods=["GET", "POST"])
+    def forgot_password():
+        if g.user:
+            return redirect(url_for("tools"))
+        if request.method == "GET":
+            return render_template("forgot_password.html", sent=False)
+        who = request.form.get("who", "").strip()[:254]
+        if not who:
+            flash("Enter your username or email address.")
+            return render_template("forgot_password.html", sent=False)
+        db = get_db()
+        user = db.execute(
+            "SELECT id, username, email FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?)"
+            " ORDER BY CASE WHEN lower(username) = lower(?) THEN 0 ELSE 1 END LIMIT 1",
+            (who, who, who),
+        ).fetchone()
+        now = datetime.utcnow()
+        if user:
+            recent = db.execute(
+                "SELECT COUNT(*) AS n FROM password_resets WHERE user_id = ? AND created_at > ?",
+                (user["id"], (now - timedelta(hours=1)).isoformat(timespec="seconds")),
+            ).fetchone()["n"]
+            sent = False
+            if user["email"] and _emailer.user_email_enabled() and recent < _RESETS_PER_HOUR:
+                token = secrets.token_urlsafe(32)
+                db.execute(
+                    "INSERT INTO password_resets (user_id, token_hash, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                    (user["id"], _hash_reset_token(token), now.isoformat(timespec="seconds"),
+                     (now + timedelta(hours=_RESET_LINK_HOURS)).isoformat(timespec="seconds")),
+                )
+                db.commit()
+                link = _external_url("reset_password", token=token)
+                sent = _emailer.send_to_user(
+                    user["email"],
+                    "Reset your GardenPal password",
+                    f"Hi {user['username']},\n\n"
+                    f"Use this link to choose a new GardenPal password. It works once, for the next hour:\n\n"
+                    f"{link}\n\n"
+                    "If you didn't ask for this, ignore this email and your password stays the same.\n",
+                )
+            logged = db.execute(
+                "SELECT COUNT(*) AS n FROM activity_log WHERE user_id = ? AND action LIKE 'password_reset_%'"
+                " AND logged_at > ?",
+                (user["id"], (now - timedelta(hours=1)).isoformat(timespec="seconds")),
+            ).fetchone()["n"]
+            if logged < _RESETS_PER_HOUR:
+                _log_activity(db, user["id"], "password_reset_email" if sent else "password_reset_request",
+                              "email sent" if sent else ("no email on account" if not user["email"] else "email not sent"))
+                db.commit()
+        return render_template("forgot_password.html", sent=True)
+
+    @app.route("/auth/reset/<token>", methods=["GET", "POST"])
+    def reset_password(token):
+        db = get_db()
+        reset = _valid_reset(db, token)
+        if reset is None:
+            return render_template("reset_password.html", invalid=True), 400
+        if request.method == "POST":
+            password = request.form.get("password", "")
+            if len(password) < 8:
+                flash("Password must be at least 8 characters.")
+            elif password != request.form.get("confirm_password", ""):
+                flash("Passwords do not match.")
+            else:
+                now = datetime.utcnow().isoformat(timespec="seconds")
+                db.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                           (generate_password_hash(password), reset["user_id"]))
+                db.execute("UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+                           (now, reset["user_id"]))
+                _log_activity(db, reset["user_id"], "password_reset_done", reset["username"])
+                db.commit()
+                session.clear()
+                flash("Password updated. Log in with your new password.")
+                return redirect(url_for("login"))
+        return render_template("reset_password.html", invalid=False, username=reset["username"])
+
+    @app.route("/settings/email", methods=["POST"])
+    @login_required
+    def set_email():
+        email = request.form.get("email", "").strip()
+        db = get_db()
+        problem = _email_problem(db, email, g.user["id"])
+        if problem:
+            flash(problem)
+        else:
+            db.execute("UPDATE users SET email = ? WHERE id = ?", (email.lower() or None, g.user["id"]))
+            db.commit()
+            flash("Email saved." if email else "Email removed.")
+        return redirect(url_for("tools"))
+
+    _PRIVACY_KINDS = {
+        "question": "Question",
+        "export": "Send me a copy of my data",
+        "delete": "Delete my account and data",
+    }
+
+    @app.route("/privacy", methods=["GET", "POST"])
+    def privacy():
+        if request.method == "GET":
+            return render_template("privacy.html", kinds=_PRIVACY_KINDS, sent=False)
+        kind = request.form.get("kind", "question")
+        message = request.form.get("message", "").strip()
+        contact = request.form.get("contact_email", "").strip()
+        user = g.get("user")
+        if user and not contact:
+            contact = user["email"] or ""
+        error = None
+        if kind not in _PRIVACY_KINDS:
+            error = "Choose what you'd like to ask."
+        elif not message and kind == "question":
+            error = "Write your question."
+        elif len(message) > 4000:
+            error = "Please keep the message under 4,000 characters."
+        elif contact and (len(contact) > 254 or not _EMAIL_RE.match(contact)):
+            error = "That doesn't look like an email address."
+        elif not user and not contact:
+            error = "Add an email address so we can reply."
+        if error:
+            flash(error)
+            return render_template("privacy.html", kinds=_PRIVACY_KINDS, sent=False,
+                                   form={"kind": kind, "message": message, "contact_email": contact}), 400
+        db = get_db()
+        now = datetime.utcnow().isoformat(timespec="seconds")
+        ip_hash = _client_ip_hash()
+        recent = db.execute(
+            "SELECT COUNT(*) AS n FROM privacy_requests WHERE (user_id = ? OR (user_id IS NULL AND ip_hash = ?))"
+            " AND created_at > ?",
+            (user["id"] if user else 0, ip_hash, (datetime.utcnow() - timedelta(hours=1)).isoformat(timespec="seconds")),
+        ).fetchone()["n"]
+        if recent >= 5:
+            flash("Too many requests in the last hour. Please try again later.")
+            return render_template("privacy.html", kinds=_PRIVACY_KINDS, sent=False), 429
+        username = user["username"] if user else None
+        row = db.execute(
+            "INSERT INTO privacy_requests (user_id, username, contact_email, kind, message, created_at, ip_hash)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (user["id"] if user else None, username, contact or None, kind, message, now, ip_hash),
+        ).fetchone()
+        if user:
+            _log_activity(db, user["id"], "privacy_request", _PRIVACY_KINDS[kind])
+        db.commit()
+        emailed = _emailer.send_to_admin(
+            f"GardenPal privacy request: {_PRIVACY_KINDS[kind]}",
+            f"From: {username or '(not signed in)'}\n"
+            f"Reply to: {contact or '(no email given)'}\n"
+            f"Request: {_PRIVACY_KINDS[kind]}\n"
+            f"Sent: {now} UTC\n\n"
+            f"{message or '(no message)'}\n\n"
+            "It's also listed in the admin tab under Privacy requests.\n",
+            reply_to=contact or None,
+        )
+        if emailed:
+            db.execute("UPDATE privacy_requests SET emailed = 1 WHERE id = ?", (row["id"],))
+            db.commit()
+        return render_template("privacy.html", kinds=_PRIVACY_KINDS, sent=True)
+
+    def _client_ip_hash():
+        ip = (request.headers.get("X-Forwarded-For", "") or request.remote_addr or "").split(",")[0].strip()
+        return hashlib.sha256((app.config["SECRET_KEY"] + ip).encode()).hexdigest()[:24]
 
     @app.route("/whats-new/dismiss", methods=["POST"])
     @login_required
@@ -3462,6 +3669,17 @@ self.addEventListener('fetch', function(e) {
             ).fetchall()
             tips_timing_summary = _tips_timing_summary(tips_timing)
             ai_cost = _ai_cost_summary(db)
+            privacy_requests = db.execute(
+                "SELECT id, username, contact_email, kind, message, created_at, emailed"
+                " FROM privacy_requests ORDER BY id DESC LIMIT 100"
+            ).fetchall()
+            account_activity = db.execute(
+                "SELECT al.action, al.item_name, al.logged_at, u.username"
+                " FROM activity_log al JOIN users u ON u.id = al.user_id"
+                " WHERE al.action IN ('password_reset_request', 'password_reset_email', 'password_reset_done',"
+                " 'location_confirmed', 'location_changed_home')"
+                " ORDER BY al.logged_at DESC LIMIT 200"
+            ).fetchall()
             tip_questions = db.execute(
                 "SELECT al.item_name, al.logged_at, u.username"
                 " FROM activity_log al JOIN users u ON u.id = al.user_id"
@@ -3479,6 +3697,8 @@ self.addEventListener('fetch', function(e) {
             tips_timing_summary = None
             tip_questions = []
             ai_cost = None
+            privacy_requests = []
+            account_activity = []
         uid = g.user["id"]
         share_rows = db.execute(
             "SELECT gs.id, gs.confirmed, gs.requested_by, u.username AS partner_name "
@@ -3501,6 +3721,11 @@ self.addEventListener('fetch', function(e) {
                                tips_timing_summary=tips_timing_summary,
                                tip_questions=tip_questions,
                                ai_cost=ai_cost,
+                               privacy_requests=privacy_requests,
+                               account_activity=account_activity,
+                               privacy_kinds=_PRIVACY_KINDS,
+                               user_email_enabled=_emailer.user_email_enabled(),
+                               admin_email_enabled=_emailer.admin_email_enabled(),
                                ai_chat_entries=ai_chat_entries,
                                suggestion_adds=suggestion_adds,
                                garden_shares=garden_shares,
@@ -4174,12 +4399,28 @@ self.addEventListener('fetch', function(e) {
     @app.route("/settings/location", methods=["POST"])
     @login_required
     def set_location():
-        location = request.form.get("location", "").strip()
+        location = request.form.get("location", "").strip()[:120]
         db = get_db()
-        db.execute("UPDATE users SET location = ? WHERE id = ?", (location or None, g.user["id"]))
+        db.execute("UPDATE users SET location = ?, location_confirmed = ? WHERE id = ?",
+                   (location or None, 1 if location else 0, g.user["id"]))
+        if request.form.get("source") == "home":
+            _log_activity(db, g.user["id"], "location_changed_home", location)
         db.commit()
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify(ok=True, location=location or None)
         flash("Location updated." if location else "Location cleared.")
         return redirect(url_for("tools"))
+
+    @app.route("/settings/location/confirm", methods=["POST"])
+    @login_required
+    def confirm_location():
+        db = get_db()
+        if not g.user["location"]:
+            return jsonify(ok=False, error="No location to confirm."), 400
+        db.execute("UPDATE users SET location_confirmed = 1 WHERE id = ?", (g.user["id"],))
+        _log_activity(db, g.user["id"], "location_confirmed", g.user["location"])
+        db.commit()
+        return jsonify(ok=True)
 
     @app.route("/settings/fertilization-tracking", methods=["POST"])
     @login_required
@@ -5388,7 +5629,7 @@ self.addEventListener('fetch', function(e) {
         if plant["sun_exposure"]:    lines.append(f"Sun: {plant['sun_exposure']}")
         if plant["lifecycle"]:       lines.append(f"Lifecycle: {plant['lifecycle']}")
         if plant["evergreen_status"]: lines.append(f"Evergreen status: {plant['evergreen_status']}")
-        if plant["pnw_native"]:      lines.append("Native to Pacific Northwest: yes")
+        if plant["pnw_native"]:      lines.append("Native to the user's region: yes")
 
         # Zone placements and yard notes
         pz_rows = db.execute(
@@ -6221,7 +6462,7 @@ self.addEventListener('fetch', function(e) {
                 )
 
         return (
-            f"Today is {today_str}. Location: {user_location or 'Pacific Northwest, USA'}.\n\n"
+            f"Today is {today_str}. Location: {user_location or "not set (give advice that holds in most temperate climates, and say when timing depends on the region)"}.\n\n"
             f"This gardener is actively growing:\n{plants_block}"
             f"{already_seen}\n\n"
             "Give 2-3 practical gardening tips for exactly this moment in the growing season. "
@@ -8788,6 +9029,8 @@ def init_db():
         ("users",           "fertilization_tracking",          "INTEGER NOT NULL DEFAULT 0"),
         ("users",           "photo_id_provider",               "TEXT"),
         ("users",           "location",                        "TEXT"),
+        ("users",           "location_confirmed",              "INTEGER NOT NULL DEFAULT 0"),
+        ("users",           "email",                           "TEXT"),
         ("users",           "whats_new_seen",                  "TEXT"),
         ("users",           "suggestion_history",              "TEXT"),
         ("users",           "suggestion_queue",                "TEXT"),
@@ -9100,6 +9343,33 @@ def init_db():
         """)
         db.execute("CREATE INDEX IF NOT EXISTS idx_ai_usage_logged_at ON ai_usage_log (logged_at)")
         db.execute("ALTER TABLE ai_usage_log ENABLE ROW LEVEL SECURITY")
+        # One-time password reset links. Only a hash of the token is stored.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS password_resets (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+                token_hash TEXT NOT NULL UNIQUE,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used_at TEXT
+            )
+        """)
+        db.execute("ALTER TABLE password_resets ENABLE ROW LEVEL SECURITY")
+        # Questions and data requests sent from the privacy page.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS privacy_requests (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER REFERENCES users (id) ON DELETE SET NULL,
+                username TEXT,
+                contact_email TEXT,
+                kind TEXT NOT NULL,
+                message TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                emailed INTEGER NOT NULL DEFAULT 0,
+                ip_hash TEXT
+            )
+        """)
+        db.execute("ALTER TABLE privacy_requests ENABLE ROW LEVEL SECURITY")
         # auto_created = the bed row was made from an edible's location name, not added on purpose.
         # Only those are removed automatically once they are empty and have no details.
         has_flag = db.execute(
