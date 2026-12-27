@@ -739,3 +739,23 @@ def test_settings_button_in_header_is_easy_to_tap(logged_in):
     page.locator("header").screenshot(path="test-results/header-settings.png")
     link.click()
     page.wait_for_url(lambda url: urlparse(url).path == "/tools", wait_until="domcontentloaded")
+
+
+def test_email_setting_works_like_location(logged_in, db):
+    """Email and location use the same display row with Add/Change and an inline form."""
+    page = logged_in
+    page.goto("/tools")
+    for key in ("email", "loc"):
+        assert page.locator(f"#{key}-display").get_by_text("Not set").is_visible()
+        assert page.inner_text(f"#{key}-change") == "Add"
+        assert page.locator(f"#{key}-form").is_hidden()
+    page.click("#email-change")
+    assert page.evaluate("document.activeElement.id") == "email-input"
+    page.fill("#email-input", "tester@example.com")
+    page.locator("#email-form button[type=submit]").click()
+    page.wait_for_load_state("domcontentloaded")
+    assert page.locator("#email-display").get_by_text("tester@example.com").is_visible()
+    assert page.inner_text("#email-change") == "Change"
+    assert db.one("SELECT email FROM users WHERE username = 'tester'")["email"] == "tester@example.com"
+    page.locator("#email-section").screenshot(path="test-results/settings-email.png")
+    assert page.js_errors == [] and page.dialogs == []

@@ -40,9 +40,9 @@
         {% else %}
           <span style="font-size:0.88rem;font-weight:600;flex:1;color:var(--muted)">Not set</span>
         {% endif %}
-        <button type="button"
+        <button type="button" id="loc-change"
                 onclick="document.getElementById('loc-display').hidden=true;document.getElementById('loc-form').hidden=false;document.getElementById('loc-input').focus()"
-                style="font-size:0.78rem;color:var(--muted);background:none;border:none;padding:0;cursor:pointer;text-decoration:underline">Change</button>
+                style="font-size:0.78rem;color:var(--muted);background:none;border:none;padding:0;cursor:pointer;text-decoration:underline">{{ 'Change' if loc else 'Add' }}</button>
       </div>
       <form id="loc-form" method="post" action="{{ url_for('set_location') }}" hidden
             style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:8px">
@@ -63,13 +63,28 @@
       <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
         Used only to send you a link if you forget your password.
       </p>
-      <form method="post" action="{{ url_for('set_email') }}" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
+      {% set em = current_user.email %}
+      <div id="email-display" style="display:flex;align-items:center;gap:12px;padding:10px 14px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+        {% if em %}
+          <span style="font-size:0.88rem;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ em }}</span>
+        {% else %}
+          <span style="font-size:0.88rem;font-weight:600;flex:1;color:var(--muted)">Not set</span>
+        {% endif %}
+        <button type="button" id="email-change"
+                onclick="document.getElementById('email-display').hidden=true;document.getElementById('email-form').hidden=false;document.getElementById('email-input').focus()"
+                style="font-size:0.78rem;color:var(--muted);background:none;border:none;padding:0;cursor:pointer;text-decoration:underline">{{ 'Change' if em else 'Add' }}</button>
+      </div>
+      <form id="email-form" method="post" action="{{ url_for('set_email') }}" hidden
+            style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:8px">
         <label style="flex:1;margin:0;min-width:180px">
           <input id="email-input" type="email" name="email" placeholder="you@example.com"
-                 value="{{ current_user.email or '' }}" autocomplete="email" autocapitalize="none"
+                 value="{{ em or '' }}" autocomplete="email" autocapitalize="none"
                  style="display:block;width:100%" />
         </label>
         <button type="submit" class="button" style="white-space:nowrap">Save</button>
+        <button type="button"
+                onclick="document.getElementById('email-form').hidden=true;document.getElementById('email-display').hidden=false"
+                style="background:none;border:none;color:var(--muted);font-size:0.82rem;cursor:pointer;font-family:inherit;padding:8px 0">Cancel</button>
       </form>
     </section>
 

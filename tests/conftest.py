@@ -13,6 +13,7 @@ Run:
 
 import os
 import re
+import time
 from urllib.parse import urlparse
 
 import pg8000
@@ -95,7 +96,17 @@ def _clean_tables(app):
     cur.execute("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
     tables = [r[0] for r in cur.fetchall()]
     if tables:
-        cur.execute("TRUNCATE " + ", ".join(f'"{t}"' for t in tables) + " RESTART IDENTITY CASCADE")
+        # A browser test can end while the page still has requests in flight; their locks can
+        # deadlock with the TRUNCATE. Postgres cancels one side, so just try again.
+        for attempt in range(5):
+            try:
+                cur.execute("TRUNCATE " + ", ".join(f'"{t}"' for t in tables) + " RESTART IDENTITY CASCADE")
+                break
+            except pg8000.exceptions.DatabaseError as exc:
+                if "40P01" not in str(exc) or attempt == 4:
+                    raise
+                time.sleep(0.2)
+                cur = conn.cursor()
     conn.close()
     yield
 

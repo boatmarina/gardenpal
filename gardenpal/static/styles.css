@@ -106,7 +106,8 @@ p  { line-height: 1.55; }
   max-width: var(--page-w);
   width: 100%;
   margin: 0 auto;
-  padding: calc(16px + env(safe-area-inset-top, 0px)) var(--pad) 0;
+  /* Extra top room keeps the header clear of iOS's translucent status-bar layer. */
+  padding: calc(26px + env(safe-area-inset-top, 0px)) var(--pad) 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -1665,7 +1666,7 @@ button.tag-chip-close:hover { opacity: 1; }
   /* Negative margins keep the header the same height while the tap area grows. */
   margin: -10px -4px -10px 0;
   position: relative; z-index: 5;
-  color: var(--muted); text-decoration: none;
+  color: #6E5E50; text-decoration: none;
   -webkit-tap-highlight-color: transparent;
 }
 .brand-settings:active { opacity: 0.6; }
