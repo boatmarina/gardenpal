@@ -213,8 +213,20 @@ class TestPrivacyPage:
 
     def test_linked_from_settings_signup_and_login(self, client, user_client):
         assert b'href="/privacy"' in user_client.get("/tools").data
-        assert b'href="/privacy"' in client.get("/auth/signup").data
+        assert b'href="/privacy?from=signup"' in client.get("/auth/signup").data
         assert b'href="/privacy"' in client.get("/auth/login").data
+
+    @pytest.mark.parametrize("path,href,label", [
+        ("/privacy", "/auth/login", "Log in"),
+        ("/privacy?from=signup", "/auth/signup", "Sign up"),
+    ])
+    def test_back_arrow_signed_out(self, client, path, href, label):
+        page = client.get(path).data.decode()
+        assert re.search(rf'<a href="{href}" class="back-btn" id="privacy-back">\s*<svg.*?</svg>\s*{label}', page, re.S)
+
+    def test_back_arrow_signed_in_goes_to_settings(self, user_client):
+        page = user_client.get("/privacy").data.decode()
+        assert re.search(r'<a href="/tools" class="back-btn" id="privacy-back">\s*<svg.*?</svg>\s*Settings', page, re.S)
 
     def test_signed_in_delete_request_is_saved_and_emailed(self, user_client, db, outbox):
         resp = user_client.post("/privacy", data={"kind": "delete", "message": "", "contact_email": "me@example.com"})
@@ -320,6 +332,24 @@ class TestLocationCheck:
         user_client.post("/settings/location/confirm", headers=AJAX)
         assert db.one("SELECT location_confirmed FROM users WHERE username = 'neighbour'")["location_confirmed"] == 0
         assert "Gardening in Leeds, GB?" in other.get("/").data.decode()
+
+    def test_existing_accounts_with_a_location_are_not_asked(self, app, user_client, db):
+        from gardenpal.web import _confirm_existing_locations
+        signup(app.test_client(), "old_no_location")
+        signup(app.test_client(), "brand_new")
+        db.run("UPDATE users SET created_at = '2026-09-01T10:00:00'"
+               " WHERE username IN ('gardener', 'old_no_location')")
+        db.run("UPDATE users SET location = 'Seattle, WA' WHERE username IN ('gardener', 'brand_new')")
+        db.run("UPDATE users SET created_at = '2027-01-05T10:00:00' WHERE username = 'brand_new'")
+
+        class _Adapter:
+            execute = staticmethod(db.run)
+
+        _confirm_existing_locations(_Adapter())
+        confirmed = {r["username"]: r["location_confirmed"]
+                     for r in db.all("SELECT username, location_confirmed FROM users")}
+        assert confirmed == {"gardener": 1, "old_no_location": 0, "brand_new": 0}
+        assert 'id="loc-card"' not in user_client.get("/").data.decode()
 
     def test_settings_shows_not_set_instead_of_a_default_region(self, user_client):
         page = user_client.get("/tools").data.decode()

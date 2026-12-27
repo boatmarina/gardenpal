@@ -72,3 +72,19 @@ def test_main_pages_render_for_new_user(user_client, path):
 def test_unknown_page_shows_404(user_client):
     resp = user_client.get("/does-not-exist")
     assert resp.status_code == 404
+
+
+@pytest.mark.parametrize("path", ["/sw.js", "/static/styles.css"])
+def test_first_request_after_deploy_can_be_a_static_file(app, user_client, db, path):
+    """Regression: right after a deploy adds a users column, a signed-in phone's first request is often
+    /sw.js or a static file. Those skip the schema setup, but loading the signed-in user still read the
+    new column, so the request failed with 'column does not exist'."""
+    db.run("ALTER TABLE users DROP COLUMN location_confirmed")
+    app.config["_DB_READY"] = False
+    try:
+        assert user_client.get(path).status_code == 200
+        assert user_client.get("/").status_code == 200  # the first page load adds the column
+        assert db.one("SELECT location_confirmed FROM users WHERE id = ?", (user_client.user["id"],)) is not None
+    finally:
+        db.run("ALTER TABLE users ADD COLUMN IF NOT EXISTS location_confirmed INTEGER NOT NULL DEFAULT 0")
+        app.config["_DB_READY"] = True

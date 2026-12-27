@@ -302,12 +302,6 @@ def create_app() -> Flask:
     # WHATS_NEW_VERSION is the newest published (non-draft) entry, so drafts never count as "seen".
     WHATS_NEW_CHANGELOG = [
         {
-            "version": "2026-12-b",
-            "title": "Reset a forgotten password",
-            "body": "Add your email address in Settings, and if you ever forget your password, tap \"Forgot password?\" on the log-in page to get a reset link.",
-            "draft": True,
-        },
-        {
             "version": "2026-11-a",
             "title": "Track the beds and containers in each zone",
             "body": "Open any zone in the Yard tab to see its beds and containers. Record the type, size, sun exposure, soil and amendments for each one, and add dated notes that also show up in the growth log of every plant in that bed.",
@@ -532,6 +526,10 @@ self.addEventListener('fetch', function(e) {
         user_id = session.get("user_id")
         g.user = None
         g.real_admin = None
+        # These skip ensure_db_ready, so right after a deploy the schema may not be updated yet;
+        # they never need the user anyway.
+        if request.endpoint in ("service_worker", "static"):
+            return
         if user_id is not None:
             db = get_db()
             real_user = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, location_confirmed, email, whats_new_seen, fertilization_tracking FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -9002,6 +9000,19 @@ def current_app():
     return flask_current_app
 
 
+# Accounts created before the home-screen location check shipped keep the location they
+# already have without being asked about it; only newer accounts get the card.
+LOCATION_CHECK_STARTED = "2026-12-28T00:00:00"
+
+
+def _confirm_existing_locations(db):
+    db.execute(
+        "UPDATE users SET location_confirmed = 1"
+        " WHERE location_confirmed = 0 AND location IS NOT NULL AND location != '' AND created_at < ?",
+        (LOCATION_CHECK_STARTED,),
+    )
+
+
 def init_db():
     db = get_db()
 
@@ -9370,6 +9381,7 @@ def init_db():
             )
         """)
         db.execute("ALTER TABLE privacy_requests ENABLE ROW LEVEL SECURITY")
+        _confirm_existing_locations(db)
         # auto_created = the bed row was made from an edible's location name, not added on purpose.
         # Only those are removed automatically once they are empty and have no details.
         has_flag = db.execute(

@@ -700,3 +700,42 @@ def test_privacy_page_and_request(logged_in, db):
     row = db.one("SELECT kind, username, contact_email FROM privacy_requests")
     assert (row["kind"], row["username"], row["contact_email"]) == ("export", "tester", "tester@example.com")
     assert page.js_errors == [] and page.dialogs == []
+
+
+def test_logged_out_brand_bar_log_in_link_is_a_pill(page):
+    """Regression: the button-reset rules stripped the brand bar's Log in link of its pill style."""
+    page.goto("/privacy")
+    link = page.locator("header .brand-user")
+    style = link.evaluate("el => { const s = getComputedStyle(el); return [s.borderTopLeftRadius, s.textTransform, s.fontSize]; }")
+    assert style[0] == "999px" and style[1] == "uppercase", style
+    assert float(style[2].rstrip("px")) < 13, style
+    link.screenshot(path="test-results/brand-login-link.png")
+
+
+def test_login_screen_create_account_button(page):
+    page.goto("/auth/login")
+    page.screenshot(path="test-results/login-screen.png")
+    btn = page.locator("#create-account-btn")
+    box = btn.bounding_box()
+    assert box["height"] >= 36 and box["width"] > 250, box  # a full-width button, not a text link
+    btn.click()
+    page.wait_for_url(lambda url: urlparse(url).path == "/auth/signup", wait_until="domcontentloaded")
+    assert page.js_errors == []
+
+
+def test_settings_button_in_header_is_easy_to_tap(logged_in):
+    """Regression: the header's settings link was just the 20px gear icon, too small to tap reliably."""
+    page = logged_in
+    page.goto("/garden")
+    link = page.locator("header a[title=Settings]")
+    box = link.bounding_box()
+    assert box["width"] >= 44 and box["height"] >= 44, box
+    # Nothing sits on top of it, anywhere in its tap area.
+    for fx, fy in [(0.5, 0.5), (0.15, 0.5), (0.85, 0.5), (0.5, 0.15), (0.5, 0.85)]:
+        covered = page.evaluate(
+            "([x, y]) => { const el = document.elementFromPoint(x, y); return el.closest('header a[title=Settings]') ? null : el.outerHTML.slice(0, 120); }",
+            [box["x"] + box["width"] * fx, box["y"] + box["height"] * fy])
+        assert covered is None, covered
+    page.locator("header").screenshot(path="test-results/header-settings.png")
+    link.click()
+    page.wait_for_url(lambda url: urlparse(url).path == "/tools", wait_until="domcontentloaded")

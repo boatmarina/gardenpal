@@ -30,7 +30,7 @@
     </form>
     <p class="muted" style="margin-top:12px;font-size:0.78rem;line-height:1.5">
       By creating an account you agree to how GardenPal handles your data, described in the
-      <a href="{{ url_for('privacy') }}" style="color:var(--green-mid)">privacy note</a>.
+      <a href="{{ url_for('privacy', **{'from': 'signup'}) }}" style="color:var(--green-mid)">privacy note</a>.
     </p>
     <p class="muted" style="margin-top:16px;font-size:0.85rem">
       Already have an account? <a href="{{ url_for('login') }}" style="color:var(--green-mid)">Log in</a>

@@ -281,7 +281,6 @@ button[type=submit] {
 button[type=submit]:hover { opacity: 0.88; }
 
 /* Exceptions that override default button styles */
-.brand-user,
 .mode-card,
 .photo-remove,
 .plant-search-dropdown button {
@@ -1649,3 +1648,29 @@ button.tag-chip-close:hover { opacity: 1; }
 .privacy-note h2:first-child { margin-top: 0; }
 .privacy-note ul { margin: 0 0 8px; padding-left: 18px; }
 .privacy-note li, .privacy-note p { font-size: 0.86rem; line-height: 1.55; margin: 0 0 6px; }
+
+/* Log-in screen */
+.auth-forgot { display: block; text-align: right; font-size: 0.8rem; color: var(--green-mid); margin-top: -4px; }
+.auth-divider { display: flex; align-items: center; gap: 10px; margin: 20px 0 12px; font-size: 0.78rem; color: var(--muted); }
+.auth-divider::before, .auth-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+.auth-footer { text-align: center; font-size: 0.75rem; margin: 18px 0 0; }
+.auth-footer a { color: var(--muted); }
+.auth-panel a.button-secondary { background: none; border: 1.5px solid var(--accent); color: var(--accent); }
+
+/* Header: username + gear, one link with a full-size tap target */
+.brand-settings {
+  display: inline-flex; align-items: center; gap: 8px;
+  min-width: 0; flex-shrink: 1; min-height: 44px;
+  padding: 0 4px 0 10px;
+  /* Negative margins keep the header the same height while the tap area grows. */
+  margin: -10px -4px -10px 0;
+  position: relative; z-index: 5;
+  color: var(--muted); text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.brand-settings:active { opacity: 0.6; }
+.brand-settings svg { flex-shrink: 0; display: block; }
+.brand-settings-name {
+  font-size: 0.62rem; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 600;
+  max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}

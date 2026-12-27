@@ -18,16 +18,11 @@
         Password
         <input type="password" name="password" autocomplete="current-password" required />
       </label>
+      <a href="{{ url_for('forgot_password') }}" class="auth-forgot">Forgot password?</a>
       <button type="submit" style="margin-top:4px">Log in</button>
     </form>
-    <p style="margin:12px 0 0;font-size:0.85rem">
-      <a href="{{ url_for('forgot_password') }}" style="color:var(--green-mid)">Forgot password?</a>
-    </p>
-    <p class="muted" style="margin-top:16px;font-size:0.85rem">
-      No account? <a href="{{ url_for('signup') }}" style="color:var(--green-mid)">Create one</a>
-    </p>
-    <p class="muted" style="margin-top:8px;font-size:0.78rem">
-      <a href="{{ url_for('privacy') }}" style="color:var(--muted)">Privacy</a>
-    </p>
+    <div class="auth-divider">New to GardenPal?</div>
+    <a href="{{ url_for('signup') }}" id="create-account-btn" class="button button-secondary btn-full">Create an account</a>
   </div>
+  <p class="auth-footer"><a href="{{ url_for('privacy') }}">Privacy</a></p>
 {% endblock %}
