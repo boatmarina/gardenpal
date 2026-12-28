@@ -746,3 +746,18 @@ class TestAssistantBedTools:
         assert "Added 2in compost" in user_client.get(f"/garden/{peas_entry['id']}").data.decode()
         actions = [r["action"] for r in db.all("SELECT action FROM activity_log WHERE action = 'bed_note_added'")]
         assert len(actions) == 2
+
+
+class TestDiaryOrder:
+    def test_zones_come_before_the_ornamental_library(self, user_client, db):
+        zone = make_zone(user_client, db)
+        add_ornamental(user_client, db, zone)
+        page = user_client.get("/export/diary").data.decode()
+        assert page.index("<h2>Garden Zones</h2>") < page.index("<h2>Ornamentals — Garden Library</h2>")
+        assert page.index("Season</h2>") < page.index("<h2>Garden Zones</h2>")
+
+    def test_pdf_still_renders_with_zones_first(self, user_client, db):
+        zone = make_zone(user_client, db)
+        add_ornamental(user_client, db, zone)
+        resp = user_client.get("/export/diary.pdf")
+        assert resp.status_code == 200 and resp.data[:4] == b"%PDF"

@@ -929,17 +929,15 @@ def test_auth_privacy_link_sits_at_the_bottom(page, size, path, footer_id):
     page.screenshot(path=f"test-results/{footer_id}-{size[0]}x{size[1]}.png")
 
 
-def test_progress_bar_runs_along_the_bottom_of_the_header(logged_in):
-    """It used to sit at the very top, under iOS's translucent status-bar layer."""
+def test_progress_bar_sits_at_the_top_with_the_standard_status_bar(logged_in):
+    """The bar runs along the very top. iOS blurred that area when the page drew under the status
+    bar, so the app asks for the standard one (page starts below the clock)."""
     page = logged_in
     page.goto("/garden")
-    # Restart the bar as a link tap would, and freeze it mid-way to measure it.
     page.evaluate("""() => { const b = document.getElementById('gp-bar');
         b.style.transition = 'none'; b.style.opacity = '1'; b.style.animation = 'none'; b.style.width = '60%'; }""")
     bar = page.locator("#gp-bar").bounding_box()
-    header = page.locator("header.brand-bar").bounding_box()
-    assert header["y"] + header["height"] <= bar["y"] <= header["y"] + header["height"] + 10, (bar, header)
-    assert bar["y"] > 40, "well below the status bar area"
+    assert bar["y"] <= 1 and bar["height"] >= 3, bar
     assert page.get_attribute('meta[name="apple-mobile-web-app-status-bar-style"]', "content") == "default"
     page.screenshot(path="test-results/progress-bar.png", clip={"x": 0, "y": 0, "width": 390, "height": 160})
     assert page.js_errors == []
