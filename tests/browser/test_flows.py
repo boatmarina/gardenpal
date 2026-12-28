@@ -623,9 +623,21 @@ def test_forgot_password_by_email(page, app, db, outbox):
     db.run("UPDATE users SET email = 'forgetful@example.com' WHERE username = 'forgetful'")
     page.goto("/auth/login")
     page.click("text=Forgot password?")
+    page.wait_for_url(lambda url: urlparse(url).path == "/auth/forgot", wait_until="load")
     page.fill("input[name=who]", "forgetful@example.com")
-    page.click("button:has-text('Send reset link')")
-    page.wait_for_selector("#forgot-sent")
+    # WebKit has now and then never shown the "sent" page in CI; say which step stalled.
+    try:
+        with page.expect_response(lambda r: urlparse(r.url).path == "/auth/forgot"
+                                  and r.request.method == "POST", timeout=10000) as sent:
+            page.click("button:has-text('Send reset link')")
+    except Exception as exc:
+        raise AssertionError(f"the reset form was never answered (page at {page.url}): {exc}") from None
+    assert sent.value.status == 200, f"reset form answered {sent.value.status}"
+    try:
+        page.wait_for_selector("#forgot-sent", timeout=10000)
+    except Exception:
+        raise AssertionError(f"answered 200 but the page at {page.url} shows: "
+                             f"{page.inner_text('main')[:300]!r}") from None
     page.screenshot(path="test-results/forgot-sent.png")
     link = re.search(r"/auth/reset/\S+", outbox[0]["text"]).group(0)
 
