@@ -3041,41 +3041,6 @@ self.addEventListener('fetch', function(e) {
             "unpriced_models": sorted(unpriced),
         }
 
-    def _tips_timing_summary(rows):
-        """Medians over recent successful tip refreshes, and whether streaming reaches
-        the browser: if it does, the first tip shows up well before the last."""
-        def _median(vals):
-            vals = sorted(v for v in vals if v is not None)
-            if not vals:
-                return None
-            mid = len(vals) // 2
-            return vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) // 2
-
-        ok = [r for r in rows if r["tip_count"] and not r["error"]]
-        if not ok:
-            return None
-        summary = {
-            "count": len(ok),
-            "client_first_ms": _median(r["client_first_ms"] for r in ok),
-            "client_total_ms": _median(r["client_total_ms"] for r in ok),
-            "ai_first_ms": _median(r["ai_first_ms"] for r in ok),
-            "ai_total_ms": _median(r["ai_total_ms"] for r in ok),
-            "streaming": None,
-        }
-        # Streaming verdict: compare the server's gap between the first and last tip
-        # with the gap the browser saw. A buffered response collapses the browser's gap.
-        pairs = [
-            (r["ai_total_ms"] - r["ai_first_ms"], r["client_total_ms"] - r["client_first_ms"])
-            for r in ok
-            if r["streamed"] and None not in (r["ai_first_ms"], r["ai_total_ms"], r["client_first_ms"], r["client_total_ms"])
-            and r["ai_total_ms"] - r["ai_first_ms"] >= 1000
-        ]
-        if len(pairs) >= 2:
-            server_gap = _median(p[0] for p in pairs)
-            client_gap = _median(p[1] for p in pairs)
-            summary["streaming"] = "working" if client_gap >= server_gap * 0.5 else "buffered"
-        return summary
-
     def _log_activity(db, user_id, action, item_name):
         db.execute(
             "INSERT INTO activity_log (user_id, action, item_name, logged_at) VALUES (?, ?, ?, ?)",
@@ -3808,11 +3773,6 @@ self.addEventListener('fetch', function(e) {
                 " WHERE al.action IN ('bed_added', 'bed_updated', 'bed_note_added', 'bed_merged')"
                 " ORDER BY al.logged_at DESC LIMIT 200"
             ).fetchall()
-            tips_timing = db.execute(
-                "SELECT t.*, u.username FROM garden_tips_timing t JOIN users u ON u.id = t.user_id"
-                " ORDER BY t.id DESC LIMIT 100"
-            ).fetchall()
-            tips_timing_summary = _tips_timing_summary(tips_timing)
             ai_cost = _ai_cost_summary(db)
             feedback_reports = db.execute(
                 "SELECT id, username, contact_email, kind, message, page, device, screenshot_path, error_id,"
@@ -3838,8 +3798,6 @@ self.addEventListener('fetch', function(e) {
             care_activity = []
             diary_activity = []
             bed_activity = []
-            tips_timing = []
-            tips_timing_summary = None
             tip_questions = []
             ai_cost = None
             account_activity = []
@@ -3862,8 +3820,6 @@ self.addEventListener('fetch', function(e) {
                                care_activity=care_activity,
                                diary_activity=diary_activity,
                                bed_activity=bed_activity,
-                               tips_timing=tips_timing,
-                               tips_timing_summary=tips_timing_summary,
                                tip_questions=tip_questions,
                                ai_cost=ai_cost,
                                feedback_reports=feedback_reports,

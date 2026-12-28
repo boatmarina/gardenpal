@@ -333,36 +333,13 @@ class TestGardenTipsTiming:
         signup(other, "neighbour")
         assert other.get("/api/garden-tips?stream=1").get_json() == {"tips": []}
 
-    def test_admin_panel_shows_timings_and_streaming_verdict(self, user_client, db, fake_ai):
+    def test_timings_are_still_recorded_but_not_shown(self, user_client, db, fake_ai):
+        # The admin panel was removed; the timings are kept so it can come back if needed.
         db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
-        make_entry(user_client, db, "Garlic")
-        fake_ai.stream_chunks = list(TIP_LINES)
-        user_client.get("/api/garden-tips?stream=1").get_data()
-        # Two more refreshes where the server wrote tips 3s apart and the phone saw them 3s apart.
-        for _ in range(2):
-            db.run(
-                "INSERT INTO garden_tips_timing (user_id, logged_at, streamed, ai_first_ms, ai_total_ms,"
-                " client_first_ms, client_total_ms, tip_count) VALUES (?, '2026-11-28T10:00:00', 1, 2000, 5000, 2400, 5300, 3)",
-                (user_client.user["id"],),
-            )
-        page = user_client.get("/tools").data.decode()
-        assert "Garden tips timing" in page
-        assert "Phone 2.4s / 5.3s" in page
-        assert "Streaming is working" in page
-
-    def test_admin_panel_flags_buffered_streaming(self, user_client, db):
-        db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
-        for _ in range(2):
-            db.run(
-                "INSERT INTO garden_tips_timing (user_id, logged_at, streamed, ai_first_ms, ai_total_ms,"
-                " client_first_ms, client_total_ms, tip_count) VALUES (?, '2026-11-28T10:00:00', 1, 2000, 5000, 5300, 5350, 3)",
-                (user_client.user["id"],),
-            )
-        assert "Streaming looks buffered" in user_client.get("/tools").data.decode()
-
-    def test_non_admin_does_not_see_the_panel(self, user_client, db, fake_ai):
         self._refresh(user_client, db, fake_ai)
-        assert "Garden tips timing" not in user_client.get("/tools").data.decode()
+        assert len(db.all("SELECT * FROM garden_tips_timing")) == 1
+        page = user_client.get("/tools").data.decode()
+        assert "Garden tips timing" not in page and 'id="admin-tips-timing"' not in page
 
 
 class TestAskAboutTip:

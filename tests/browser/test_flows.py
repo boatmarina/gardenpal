@@ -854,6 +854,7 @@ def test_admin_clear_reset_log(logged_in, db):
     page.goto("/tools")
     page.click("#tab-admin")
     assert "Needs you" in page.inner_text("#admin-account-activity")
+    assert page.locator("#admin-tips-timing").count() == 0
     page.evaluate("window.confirm = () => true")
     page.click("#clear-reset-log-btn")
     page.wait_for_selector("text=Cleared 1 password reset entry.")
