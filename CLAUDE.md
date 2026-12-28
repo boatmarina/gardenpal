@@ -17,10 +17,10 @@ The user should not be the first person to find a bug in a fix. Verify every cha
 **Setup:** `scripts/setup_local_env.sh` starts a local Postgres with `gardenpal_test` and `gardenpal_dev` databases and installs dependencies. Cloud sessions run it automatically via the SessionStart hook. Tests and the local server refuse to connect to anything but localhost — never point them at Supabase.
 
 **Every push:**
-1. Run `pytest` (about 1.5 minutes, including the browser tests). All tests must pass. Never push with failing tests.
+1. Before pushing, run the tests for what you changed: the route-test files for the area, plus the browser tests for the flows you touched (`pytest tests/test_x.py tests/browser/test_flows.py -k "..."`). They must pass. Run the whole suite locally (`pytest`, about 6 minutes) when the change is broad: `base.html`, `styles.css`, `garden.js`, shared helpers in `web.py`, the database schema or adapter, or test fixtures and CI config. CI runs the full suite, including WebKit, on every push either way (about 4 minutes).
 2. If you changed a route, template, CSS or JS, make sure a browser test in `tests/browser/` covers the changed flow, adding one if needed. For exploratory checks, run the app with `python3 scripts/run_local.py` (http://127.0.0.1:5001, login `tester` / `password123`, seeded with sample plants, notes and a zone), drive it with Playwright in an iPhone viewport, take a screenshot and look at it.
 3. As soon as the push succeeds, tell the user right away: what changed, that the Vercel preview is building, and what to check by hand. Don't wait for CI first, so they can start manual testing in parallel. Then report the CI result in a follow-up message.
-4. After pushing, check the GitHub Actions "Tests" run for the commit. It runs the whole suite, including the WebKit browser tests that are skipped locally. A red run means the push isn't done: fix it.
+4. After pushing, check the GitHub Actions "Tests" run for the commit. It runs the whole suite, including the WebKit browser tests that are skipped locally. A red run means the push isn't done: fix it before starting anything else, and tell the user the preview may be broken until it's green.
 
 **Bug fixes:** first add a test that reproduces the bug and confirm it fails, then fix the bug and confirm the test passes. The test stays in the suite as a regression guard.
 
