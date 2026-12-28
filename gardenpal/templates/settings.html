@@ -88,6 +88,15 @@
       </form>
     </section>
 
+    <section class="panel" style="margin-bottom:16px" id="feedback-section">
+      <h2 style="margin-bottom:6px">Send feedback</h2>
+      <p class="muted" style="font-size:0.85rem;margin-bottom:12px">GardenPal is in beta. Found a bug or have an idea? We read every message.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <a href="{{ url_for('feedback', kind='bug', **{'from': request.path}) }}" class="button button-secondary" id="feedback-bug-btn">🐞 Report a bug</a>
+        <a href="{{ url_for('feedback', kind='idea', **{'from': request.path}) }}" class="button button-secondary" id="feedback-idea-btn">💡 Suggest an idea</a>
+      </div>
+    </section>
+
     <section class="panel" style="margin-bottom:16px">
       <h2 style="margin-bottom:6px">Help me track my fertilization</h2>
       <p class="muted" style="font-size:0.83rem;margin:0 0 14px">
@@ -461,6 +470,43 @@
       </div>
       {% else %}
         <p style="font-size:0.83rem;color:var(--muted);text-align:center;padding:16px 0">No privacy requests yet.</p>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    {% if feedback_reports is defined %}
+    <section class="panel" style="margin-bottom:16px" id="admin-feedback">
+      <h2 style="margin-bottom:4px">Feedback</h2>
+      <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
+        Bug reports and ideas from the feedback page. Each one is also emailed to you; reply to the email to answer.
+        {% if not admin_email_enabled %}Email alerts are off until SMTP_USER and SMTP_PASSWORD are set.{% endif %}
+      </p>
+      {% if feedback_reports %}
+      <div style="max-height:420px;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
+        {% for r in feedback_reports %}
+        <div class="feedback-item" style="padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <span style="font-size:0.65rem;font-weight:700;color:#fff;background:{{ '#B71C1C' if r.kind == 'bug' else '#1565C0' }};border-radius:999px;padding:1px 7px">{{ 'Bug' if r.kind == 'bug' else 'Idea' }}</span>
+            <span style="font-size:0.78rem;font-weight:600">{{ r.username or '(deleted user)' }}</span>
+            {% if not r.emailed %}<span style="font-size:0.65rem;color:var(--muted)">not emailed</span>{% endif %}
+            <span style="font-size:0.7rem;color:var(--muted);margin-left:auto">{{ r.created_at[:16].replace('T', ' ') }}</span>
+          </div>
+          {% if r.contact_email %}<div style="font-size:0.75rem;margin-top:3px"><a href="mailto:{{ r.contact_email }}" style="color:var(--green-mid)">{{ r.contact_email }}</a></div>{% endif %}
+          <div style="font-size:0.8rem;margin-top:4px;white-space:pre-wrap;word-break:break-word">{{ r.message }}</div>
+          {% if r.screenshot_path %}
+          <a href="{{ r.screenshot_path | media_url }}" target="_blank" rel="noopener" style="display:inline-block;margin-top:6px">
+            <img src="{{ r.screenshot_path | media_url }}" alt="Screenshot" style="max-width:120px;max-height:160px;border-radius:6px;border:1px solid var(--border)">
+          </a>
+          {% endif %}
+          <div style="font-size:0.68rem;color:var(--muted);margin-top:4px;word-break:break-word">
+            {% if r.page %}Page: {{ r.page }}{% endif %}{% if r.error_id %} · Error #{{ r.error_id }}{% endif %}
+            {% if r.device %}<br>{{ r.device }}{% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+        <p style="font-size:0.83rem;color:var(--muted);text-align:center;padding:16px 0">No feedback yet.</p>
       {% endif %}
     </section>
     {% endif %}

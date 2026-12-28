@@ -770,3 +770,67 @@ def test_admin_send_test_email(logged_in, db, outbox):
     page.wait_for_selector("text=Test email sent to owner@example.com")
     assert [m["subject"] for m in outbox] == ["GardenPal test email"]
     assert page.js_errors == [] and page.dialogs == []
+
+
+def test_send_feedback_from_header_with_screenshot(logged_in, db, outbox, tmp_path):
+    from PIL import Image
+    shot = tmp_path / "shot.png"
+    Image.new("RGB", (300, 600), (200, 120, 80)).save(shot)
+    page = logged_in
+    page.goto("/garden")
+    page.screenshot(path="test-results/header-feedback.png", clip={"x": 0, "y": 0, "width": 390, "height": 110})
+    page.click("#header-feedback")
+    page.wait_for_selector("#feedback-form")
+    assert page.is_checked("#fb-kind-bug")
+    page.click("label.fb-kind:has(#fb-kind-idea)")
+    assert page.text_content("#fb-message-label") == "What would you like?"
+    page.fill("#fb-message", "A frost alert would be great")
+    page.set_input_files("#fb-screenshot", str(shot))
+    page.wait_for_selector("#fb-screenshot-preview:not([hidden])")
+    page.fill("#fb-email", "tester@example.com")
+    page.evaluate("document.querySelector('.container').scrollTop = 0; window.scrollTo(0, 0)")
+    page.screenshot(path="test-results/feedback-form.png")
+    page.click("#fb-submit")
+    page.wait_for_selector("#feedback-sent")
+    r = db.one("SELECT * FROM feedback_reports")
+    assert r["kind"] == "idea" and r["page"] == "/garden" and r["screenshot_path"]
+    assert r["contact_email"] == "tester@example.com"
+    assert r["device"].startswith("browser · screen ")
+    assert outbox[0]["reply_to"] == "tester@example.com"
+    page.click("text=Done")
+    page.wait_for_url("**/garden")
+    assert page.js_errors == [] and page.dialogs == []
+
+
+def test_report_bug_from_settings_and_admin_sees_it(logged_in, db, outbox):
+    page = logged_in
+    page.goto("/tools")
+    page.click("#feedback-bug-btn")
+    page.fill("#fb-message", "Tips spinner never stops")
+    page.click("#fb-submit")
+    page.wait_for_selector("#feedback-sent")
+    db.run("UPDATE users SET is_admin = 1 WHERE username = 'tester'")
+    page.goto("/tools")
+    page.click("#tab-admin")
+    item = page.locator("#admin-feedback .feedback-item").first
+    assert "Tips spinner never stops" in item.inner_text() and "tester" in item.inner_text()
+    page.locator("#admin-feedback").screenshot(path="test-results/admin-feedback.png")
+    assert page.js_errors == [] and page.dialogs == []
+
+
+def test_error_page_report_link(logged_in, app, db, monkeypatch, outbox):
+    def boom():
+        raise RuntimeError("kaboom")
+    monkeypatch.setitem(app.view_functions, "garden_index", boom)
+    monkeypatch.setitem(app.config, "PROPAGATE_EXCEPTIONS", False)
+    page = logged_in
+    page.goto("/garden")
+    page.click("#error-report-link")
+    page.wait_for_selector("#fb-error-note")
+    assert page.is_checked("#fb-kind-bug")
+    page.fill("#fb-message", "Garden page crashed")
+    page.click("#fb-submit")
+    page.wait_for_selector("#feedback-sent")
+    r = db.one("SELECT * FROM feedback_reports")
+    assert r["error_id"] and r["page"] == "/garden"
+    assert "Error log entry: #" in outbox[0]["text"]

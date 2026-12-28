@@ -272,15 +272,16 @@ def _log_app_error(path, method, user_id, username, error_type, error_detail="")
     try:
         from flask import current_app as _ca
         db = _connect(_ca.config["DATABASE_URL"])
-        db.execute(
+        row = db.execute(
             """INSERT INTO app_error_log (path, method, user_id, username, error_type, error_detail, logged_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id""",
             (path, method, user_id, username, error_type, (error_detail or "")[:2000],
              datetime.utcnow().isoformat(timespec="seconds")),
-        )
+        ).fetchone()
         db.commit()
+        return row["id"]
     except Exception:
-        pass
+        return None
 
 
 def _log_ai_chat(db, user_id, username, context, user_message, plant_name=None):
@@ -301,6 +302,12 @@ def create_app() -> Flask:
     # Newest first. Add a new entry at the top when releasing a feature.
     # WHATS_NEW_VERSION is the newest published (non-draft) entry, so drafts never count as "seen".
     WHATS_NEW_CHANGELOG = [
+        {
+            "version": "2026-12-c",
+            "title": "Tell us what's broken, or what you'd like",
+            "body": "GardenPal is in beta and your feedback shapes it. Tap the speech-bubble icon at the top of any page, or use Send feedback in Settings, to report a bug or suggest an idea. You can attach a screenshot, and we'll reply by email if you leave your address.",
+            "draft": True,
+        },
         {
             "version": "2026-11-a",
             "title": "Track the beds and containers in each zone",
@@ -795,6 +802,108 @@ self.addEventListener('fetch', function(e) {
         else:
             flash("Test email failed: " + (_emailer.last_error or "unknown error"))
         return redirect(url_for("tools") + "#admin-account-activity")
+
+    _FEEDBACK_KINDS = {"bug": "Something's broken", "idea": "Idea or request"}
+    _FEEDBACK_PER_HOUR = 10
+
+    def _safe_from(path):
+        path = (path or "").strip()[:300]
+        return path if path.startswith("/") and not path.startswith("//") else ""
+
+    def _device_summary(form):
+        parts = []
+        mode = form.get("display_mode", "")
+        if mode in ("home-screen app", "browser"):
+            parts.append(mode)
+        viewport = form.get("viewport", "")
+        if __import__("re").fullmatch(r"\d{2,5}x\d{2,5}", viewport):
+            parts.append(f"screen {viewport}")
+        ua = request.headers.get("User-Agent", "")[:300]
+        if ua:
+            parts.append(ua)
+        return " · ".join(parts)
+
+    @app.route("/feedback", methods=["GET", "POST"])
+    @login_required
+    def feedback():
+        db = get_db()
+        if request.method == "GET":
+            kind = request.args.get("kind", "bug")
+            error_id = request.args.get("error", type=int)
+            return render_template(
+                "feedback.html", kinds=_FEEDBACK_KINDS, sent=False,
+                form={"kind": kind if kind in _FEEDBACK_KINDS else "bug",
+                      "from": _safe_from(request.args.get("from")),
+                      "error": error_id or "",
+                      "contact_email": g.user["email"] or ""},
+            )
+        form = request.form
+        kind = form.get("kind", "")
+        message = form.get("message", "").strip()
+        contact = form.get("contact_email", "").strip()
+        page = _safe_from(form.get("from"))
+        error_id = form.get("error", type=int)
+        state = {"kind": kind, "message": message, "contact_email": contact, "from": page, "error": error_id or ""}
+        problem = None
+        if kind not in _FEEDBACK_KINDS:
+            problem = "Choose whether something's broken or it's an idea."
+        elif not message:
+            problem = "Tell us what happened or what you'd like."
+        elif len(message) > 4000:
+            problem = "Please keep it under 4,000 characters."
+        elif contact and (len(contact) > 254 or not _EMAIL_RE.match(contact)):
+            problem = "That doesn't look like an email address."
+        if problem is None:
+            recent = db.execute(
+                "SELECT COUNT(*) AS n FROM feedback_reports WHERE user_id = ? AND created_at > ?",
+                (g.user["id"], (datetime.utcnow() - timedelta(hours=1)).isoformat(timespec="seconds")),
+            ).fetchone()["n"]
+            if recent >= _FEEDBACK_PER_HOUR:
+                flash("That's a lot of feedback in one hour, thank you! Please try again a bit later.")
+                return render_template("feedback.html", kinds=_FEEDBACK_KINDS, sent=False, form=state), 429
+        screenshot = request.files.get("screenshot")
+        screenshot_path = ""
+        if problem is None and screenshot and screenshot.filename:
+            if not allowed_file(screenshot.filename):
+                problem = "The screenshot needs to be a photo (JPG, PNG, HEIC or similar)."
+            else:
+                screenshot_path = save_upload(screenshot, app.config["UPLOAD_FOLDER"], g.user["id"], "feedback")
+        if problem:
+            flash(problem)
+            return render_template("feedback.html", kinds=_FEEDBACK_KINDS, sent=False, form=state), 400
+
+        device = _device_summary(form)
+        now = datetime.utcnow().isoformat(timespec="seconds")
+        contact = contact or (g.user["email"] or "")
+        row = db.execute(
+            "INSERT INTO feedback_reports (user_id, username, contact_email, kind, message, page, device,"
+            " screenshot_path, error_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            (g.user["id"], g.user["username"], contact or None, kind, message, page or None, device or None,
+             screenshot_path or None, error_id, now),
+        ).fetchone()
+        _log_activity(db, g.user["id"], "feedback_sent", _FEEDBACK_KINDS[kind])
+        db.commit()
+
+        screenshot_link = ""
+        if screenshot_path:
+            screenshot_link = (screenshot_path if screenshot_path.startswith("http")
+                               else _external_url("uploads", filename=screenshot_path))
+        emailed = _emailer.send_to_admin(
+            f"GardenPal {'bug report' if kind == 'bug' else 'idea'} from {g.user['username']}",
+            f"{_FEEDBACK_KINDS[kind]}\n"
+            f"From: {g.user['username']}" + (f" <{contact}>" if contact else " (no email, so no reply possible)") + "\n"
+            f"Page: {page or '(not known)'}\n"
+            f"Device: {device or '(not known)'}\n"
+            + (f"Error log entry: #{error_id}\n" if error_id else "")
+            + (f"Screenshot: {screenshot_link}\n" if screenshot_link else "")
+            + f"Sent: {now} UTC\n\n{message}\n\n"
+            "Reply to this email to answer them. It's also in the admin tab under Feedback.\n",
+            reply_to=contact or None,
+        )
+        if emailed:
+            db.execute("UPDATE feedback_reports SET emailed = 1 WHERE id = ?", (row["id"],))
+            db.commit()
+        return render_template("feedback.html", kinds=_FEEDBACK_KINDS, sent=True, form=state, kind=kind)
 
     @app.route("/settings/email", methods=["POST"])
     @login_required
@@ -3691,6 +3800,10 @@ self.addEventListener('fetch', function(e) {
             ).fetchall()
             tips_timing_summary = _tips_timing_summary(tips_timing)
             ai_cost = _ai_cost_summary(db)
+            feedback_reports = db.execute(
+                "SELECT id, username, contact_email, kind, message, page, device, screenshot_path, error_id,"
+                " created_at, emailed FROM feedback_reports ORDER BY id DESC LIMIT 100"
+            ).fetchall()
             privacy_requests = db.execute(
                 "SELECT id, username, contact_email, kind, message, created_at, emailed"
                 " FROM privacy_requests ORDER BY id DESC LIMIT 100"
@@ -3721,6 +3834,7 @@ self.addEventListener('fetch', function(e) {
             ai_cost = None
             privacy_requests = []
             account_activity = []
+            feedback_reports = []
         uid = g.user["id"]
         share_rows = db.execute(
             "SELECT gs.id, gs.confirmed, gs.requested_by, u.username AS partner_name "
@@ -3744,6 +3858,8 @@ self.addEventListener('fetch', function(e) {
                                tip_questions=tip_questions,
                                ai_cost=ai_cost,
                                privacy_requests=privacy_requests,
+                               feedback_reports=feedback_reports,
+                               feedback_kinds=_FEEDBACK_KINDS,
                                account_activity=account_activity,
                                privacy_kinds=_PRIVACY_KINDS,
                                user_email_enabled=_emailer.user_email_enabled(),
@@ -8987,9 +9103,10 @@ self.addEventListener('fetch', function(e) {
         import traceback
         tb = traceback.format_exc()
         report = f"Error: {e}\n\nTraceback:\n{tb}"
+        error_id = None
         try:
             user = getattr(g, "user", None)
-            _log_app_error(
+            error_id = _log_app_error(
                 path=request.path,
                 method=request.method,
                 user_id=user["id"] if user else None,
@@ -9007,6 +9124,7 @@ self.addEventListener('fetch', function(e) {
             message="An unexpected error occurred. Your data is safe — please go back and try again.",
             show_report=True,
             report_body=report,
+            feedback_href=url_for("feedback", kind="bug", error=error_id, **{"from": request.path}),
         ), 500
 
     return app
@@ -9405,6 +9523,24 @@ def init_db():
             )
         """)
         db.execute("ALTER TABLE privacy_requests ENABLE ROW LEVEL SECURITY")
+        # Bug reports and ideas sent from the feedback page.
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS feedback_reports (
+                id SERIAL PRIMARY KEY,
+                user_id INTEGER REFERENCES users (id) ON DELETE SET NULL,
+                username TEXT,
+                contact_email TEXT,
+                kind TEXT NOT NULL,
+                message TEXT NOT NULL,
+                page TEXT,
+                device TEXT,
+                screenshot_path TEXT,
+                error_id INTEGER,
+                created_at TEXT NOT NULL,
+                emailed INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        db.execute("ALTER TABLE feedback_reports ENABLE ROW LEVEL SECURITY")
         _confirm_existing_locations(db)
         # auto_created = the bed row was made from an edible's location name, not added on purpose.
         # Only those are removed automatically once they are empty and have no details.

@@ -12,6 +12,12 @@
     </button>
     <a href="{{ url_for('dashboard') }}" class="button">Home</a>
   </div>
+  {% if current_user %}
+  <p style="margin:18px 0 0;font-size:0.85rem">
+    <a href="{{ feedback_href or url_for('feedback', kind='bug', **{'from': request.path}) }}" id="error-report-link"
+       style="color:var(--accent);font-weight:600">Report this problem</a>
+  </p>
+  {% endif %}
   {% if show_report %}
   <details style="margin-top:24px;text-align:left;max-width:600px;margin-left:auto;margin-right:auto">
     <summary style="font-size:0.78rem;color:var(--muted);cursor:pointer;user-select:none">Show error details</summary>

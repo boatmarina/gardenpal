@@ -1,0 +1,116 @@
+{% extends "base.html" %}
+{% block title %}Send feedback · GardenPal{% endblock %}
+
+{% block content %}
+  <a href="{{ form['from'] or url_for('tools') }}" class="back-btn" id="feedback-back">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
+    Back
+  </a>
+
+  <div class="hero" style="padding-bottom:16px">
+    <h1 class="hero-title">Feedback.</h1>
+    <p class="hero-sub">GardenPal is in beta. Tell us what's broken or what you'd like, and we'll read every one.</p>
+  </div>
+
+  {% if sent %}
+  <section class="panel" id="feedback-sent" style="text-align:center;padding:28px 20px">
+    <div style="font-size:2rem;margin-bottom:8px">🌱</div>
+    <h2 style="margin-bottom:6px">Thanks, it's on its way.</h2>
+    <p class="muted" style="font-size:0.88rem;margin-bottom:18px">
+      {% if form.contact_email %}We'll reply to {{ form.contact_email }} if we have questions.
+      {% else %}Add an email next time if you'd like a reply.{% endif %}
+    </p>
+    <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+      <a href="{{ url_for('feedback', kind=kind) }}" class="button button-secondary">Send another</a>
+      <a href="{{ form['from'] or url_for('dashboard') }}" class="button">Done</a>
+    </div>
+  </section>
+  {% else %}
+  <section class="panel">
+    <form method="post" action="{{ url_for('feedback') }}" enctype="multipart/form-data" class="stack" id="feedback-form">
+      <input type="hidden" name="from" value="{{ form['from'] }}">
+      <input type="hidden" name="error" value="{{ form.error }}">
+      <input type="hidden" name="display_mode" id="fb-display-mode" value="">
+      <input type="hidden" name="viewport" id="fb-viewport" value="">
+
+      <div class="fb-kinds" role="radiogroup" aria-label="Type of feedback">
+        {% for value, label in kinds.items() %}
+        <label class="fb-kind">
+          <input type="radio" name="kind" value="{{ value }}" id="fb-kind-{{ value }}" {% if form.kind == value %}checked{% endif %}>
+          <span>{{ '🐞 ' if value == 'bug' else '💡 ' }}{{ label }}</span>
+        </label>
+        {% endfor %}
+      </div>
+
+      <label>
+        <span id="fb-message-label">{{ "What happened?" if form.kind == 'bug' else "What would you like?" }}</span>
+        <textarea name="message" id="fb-message" rows="6" maxlength="4000" required
+                  placeholder="{{ 'What were you doing, and what went wrong?' if form.kind == 'bug' else 'Describe the idea or what would make GardenPal better for you.' }}">{{ form.message or '' }}</textarea>
+      </label>
+      {% if form.error %}
+      <p class="muted" id="fb-error-note" style="font-size:0.8rem;margin:-4px 0 0">The error you just hit is attached.</p>
+      {% endif %}
+
+      <label>
+        <span>Screenshot <span class="muted" style="font-weight:400">(optional)</span></span>
+        <input type="file" name="screenshot" id="fb-screenshot" accept="image/*">
+      </label>
+      <img id="fb-screenshot-preview" alt="" hidden
+           style="max-width:120px;max-height:140px;border-radius:var(--r-md);border:1px solid var(--border);object-fit:cover">
+
+      <label>
+        <span>Email for a reply <span class="muted" style="font-weight:400">(optional)</span></span>
+        <input type="email" name="contact_email" id="fb-email" value="{{ form.contact_email or '' }}"
+               placeholder="you@example.com" autocomplete="email" autocapitalize="none">
+      </label>
+
+      <p class="muted" style="font-size:0.78rem;margin:0">
+        Sent with your username, the page you came from and your phone and browser type, to help track down problems.
+      </p>
+      <button type="submit" id="fb-submit">Send</button>
+    </form>
+  </section>
+
+  <script>
+  (function () {
+    var standalone = window.navigator.standalone === true ||
+      (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+    document.getElementById('fb-display-mode').value = standalone ? 'home-screen app' : 'browser';
+    document.getElementById('fb-viewport').value = window.innerWidth + 'x' + window.innerHeight;
+
+    var label = document.getElementById('fb-message-label');
+    var message = document.getElementById('fb-message');
+    var text = {
+      bug: ['What happened?', 'What were you doing, and what went wrong?'],
+      idea: ['What would you like?', 'Describe the idea or what would make GardenPal better for you.']
+    };
+    document.querySelectorAll('input[name=kind]').forEach(function (radio) {
+      radio.addEventListener('change', function () {
+        label.textContent = text[radio.value][0];
+        message.placeholder = text[radio.value][1];
+      });
+    });
+
+    var input = document.getElementById('fb-screenshot');
+    var preview = document.getElementById('fb-screenshot-preview');
+    input.addEventListener('change', async function () {
+      var file = input.files[0];
+      if (!file) { preview.hidden = true; return; }
+      preview.src = URL.createObjectURL(file);
+      preview.hidden = false;
+      try {
+        var compressed = await GP.compressImage(file, 1600, 0.85);
+        var dt = new DataTransfer();
+        dt.items.add(new File([compressed], 'screenshot.jpg', {type: 'image/jpeg'}));
+        input.files = dt.files;
+      } catch (e) {}
+    });
+
+    document.getElementById('feedback-form').addEventListener('submit', function () {
+      var btn = document.getElementById('fb-submit');
+      setTimeout(function () { btn.disabled = true; btn.textContent = 'Sending…'; }, 0);
+    });
+  })();
+  </script>
+  {% endif %}
+{% endblock %}
