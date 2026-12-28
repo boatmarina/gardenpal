@@ -82,7 +82,7 @@
     {% endif %}
   </header>
 
-  <main class="container">
+  <main class="container{% if not current_user %} container-no-nav{% endif %}">
     {% with messages = get_flashed_messages() %}
       {% if messages %}
         <div class="flash-area">

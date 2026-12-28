@@ -899,3 +899,18 @@ def test_header_feedback_pill_sits_beside_the_wordmark(logged_in):
     page.click("#header-feedback")
     page.wait_for_selector("#feedback-form")
     assert page.locator("#header-feedback").count() == 0
+
+
+@pytest.mark.parametrize("size", [(320, 568), (390, 844), (430, 932)])
+def test_login_privacy_link_sits_at_the_bottom(page, size):
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    page.goto("/auth/login")
+    # On a phone too short for the whole form, it's the last thing when scrolled to the end.
+    page.evaluate("const c = document.querySelector('.container'); c.scrollTop = c.scrollHeight")
+    footer = page.locator("#login-footer").bounding_box()
+    gap = size[1] - (footer["y"] + footer["height"])
+    assert 0 <= gap <= 24, f"Privacy link should hug the bottom, {gap}px gap at {size}"
+    # Nothing on the page overlaps it, and the form is still above it.
+    panel = page.locator(".auth-panel").bounding_box()
+    assert panel["y"] + panel["height"] <= footer["y"]
+    page.screenshot(path=f"test-results/login-{size[0]}x{size[1]}.png")

@@ -3,6 +3,7 @@
 {% block title %}Log in · GardenPal{% endblock %}
 
 {% block content %}
+<div class="auth-page">
   <div class="hero" style="padding-bottom:20px">
     <h1 class="hero-title">GardenPal</h1>
     <p class="hero-sub">Save plants you love. Track what you grow. Remember how it went.</p>
@@ -24,5 +25,6 @@
     <div class="auth-divider">New to GardenPal?</div>
     <a href="{{ url_for('signup') }}" id="create-account-btn" class="button button-secondary btn-full">Create an account</a>
   </div>
-  <p class="auth-footer"><a href="{{ url_for('privacy') }}">Privacy</a></p>
+  <p class="auth-footer auth-footer-bottom" id="login-footer"><a href="{{ url_for('privacy') }}">Privacy</a></p>
+</div>
 {% endblock %}

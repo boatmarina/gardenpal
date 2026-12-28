@@ -1656,6 +1656,11 @@ button.tag-chip-close:hover { opacity: 1; }
 .auth-divider::before, .auth-divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
 .auth-footer { text-align: center; font-size: 0.75rem; margin: 18px 0 0; }
 .auth-footer a { color: var(--muted); }
+/* Signed-out pages have no bottom nav, so they don't need room for it. */
+.container-no-nav { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+/* Log-in page fills the screen so the Privacy link sits at the bottom on any phone. */
+.auth-page { display: flex; flex-direction: column; min-height: calc(100% - 16px); }
+.auth-footer-bottom { margin-top: auto; padding-top: 18px; }
 .auth-panel a.button-secondary { background: none; border: 1.5px solid var(--accent); color: var(--accent); }
 
 /* Header: username + gear, one link with a full-size tap target */
