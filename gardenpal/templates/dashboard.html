@@ -1307,6 +1307,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
 // ── Garden Tips carousel ──────────────────────────────────────────────────
 var TIPS_CACHE_KEY = 'gp_tips_v2';
+var TIPS_MAX_AGE_MS = {{ TIPS_MAX_AGE_HOURS }} * 3600 * 1000;  /* same rule as the server */
 var tipsLoaded = false;
 var _tips = [];
 var _tipIdx = 0;
@@ -1316,6 +1317,12 @@ function _saveTipsCache(tips) {
 }
 function _loadTipsCache() {
   try { return JSON.parse(localStorage.getItem(TIPS_CACHE_KEY) || 'null'); } catch(e) { return null; }
+}
+/* The newest tip is recent enough that the server won't write a new batch. */
+function _tipsAreFresh(tips) {
+  if (!tips || !tips.length || !tips[0].generated_at) return false;
+  var t = Date.parse(tips[0].generated_at);
+  return !isNaN(t) && Date.now() - t < TIPS_MAX_AGE_MS;
 }
 function _showRefreshing(show) {
   var el = document.getElementById('tips-refreshing');
@@ -1459,7 +1466,11 @@ function loadTips(forceRefresh) {
   var icon    = document.getElementById('tips-refresh-icon');
 
   var hasTips = _tips.length > 0;
-  if (hasTips) {
+  /* Fresh tips on screen: check quietly, nothing new is coming. */
+  var quiet = hasTips && !forceRefresh && _tipsAreFresh(_tips);
+  if (quiet) {
+    /* leave everything as it is */
+  } else if (hasTips) {
     /* Tips already visible — show small refreshing badge, leave content alone */
     _showRefreshing(true);
   } else {
@@ -1467,7 +1478,7 @@ function loadTips(forceRefresh) {
     loading.hidden = false;
     content.hidden = true;
   }
-  if (icon) { icon.style.opacity = '0.4'; icon.style.pointerEvents = 'none'; }
+  if (icon && !quiet) { icon.style.opacity = '0.4'; icon.style.pointerEvents = 'none'; }
 
   var started = Date.now();
   var firstMs = null;
@@ -1510,7 +1521,9 @@ function loadTips(forceRefresh) {
     if (!tips.length) { if (!_tips.length) section.style.display = 'none'; return; }
     _tips   = tips;
     _tipIdx = Math.min(_tipIdx, tips.length - 1);
-    if (!fresh.length) _tipIdx = 0;
+    /* Only jump back to the first tip when the list itself changed. */
+    var same = earlier.length && tips[0].generated_at === earlier[0].generated_at && tips.length === earlier.length;
+    if (!fresh.length && !same) _tipIdx = 0;
     _saveTipsCache(tips);
     _renderTip();
     section.style.display = '';

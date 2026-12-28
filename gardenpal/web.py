@@ -298,6 +298,10 @@ def _log_ai_chat(db, user_id, username, context, user_message, plant_name=None):
         pass
 
 
+# Home-screen tips get a new batch this often (the refresh button gets one any time).
+TIPS_MAX_AGE_HOURS = 72
+
+
 def create_app() -> Flask:
     # Newest first. Add a new entry at the top when releasing a feature.
     # WHATS_NEW_VERSION is the newest published (non-draft) entry, so drafts never count as "seen".
@@ -575,6 +579,8 @@ self.addEventListener('fetch', function(e) {
                     db = get_db()
                     db.execute("UPDATE users SET whats_new_seen = ? WHERE id = ?", (WHATS_NEW_VERSION, g.user["id"]))
                     db.commit()
+
+    app.jinja_env.globals["TIPS_MAX_AGE_HOURS"] = TIPS_MAX_AGE_HOURS
 
     @app.context_processor
     def inject_auth_user():
@@ -6626,7 +6632,7 @@ self.addEventListener('fetch', function(e) {
         return pruned[:40]
 
     def _tips_are_fresh(history):
-        """True when the newest tip is under 6 hours old."""
+        """True when the newest tip is under TIPS_MAX_AGE_HOURS old."""
         from datetime import timezone
         if not history:
             return False
@@ -6634,7 +6640,7 @@ self.addEventListener('fetch', function(e) {
             newest = datetime.fromisoformat(history[0]["generated_at"].replace("Z", "+00:00"))
             if newest.tzinfo is None:
                 newest = newest.replace(tzinfo=timezone.utc)
-            return (datetime.now(timezone.utc) - newest).total_seconds() < 21600
+            return (datetime.now(timezone.utc) - newest).total_seconds() < TIPS_MAX_AGE_HOURS * 3600
         except Exception:
             return False
 
@@ -6672,7 +6678,7 @@ self.addEventListener('fetch', function(e) {
     @login_required
     def garden_tips():
         """Tips for the home screen. A new batch is written when the newest is over
-        6 hours old, or on ?refresh=1. With ?stream=1 a new batch arrives as
+        TIPS_MAX_AGE_HOURS old, or on ?refresh=1. With ?stream=1 a new batch arrives as
         newline-delimited JSON: one {"type": "tip"} line per tip as the model writes it,
         then {"type": "done", "tips": [...full history...]}."""
         request_started = _time.monotonic()

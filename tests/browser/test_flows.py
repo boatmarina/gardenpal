@@ -929,17 +929,36 @@ def test_auth_privacy_link_sits_at_the_bottom(page, size, path, footer_id):
     page.screenshot(path=f"test-results/{footer_id}-{size[0]}x{size[1]}.png")
 
 
-def test_progress_bar_sits_at_the_top_with_the_standard_status_bar(logged_in):
-    """The bar runs along the very top. iOS blurred that area when the page drew under the status
-    bar, so the app asks for the standard one (page starts below the clock)."""
+def test_top_edge_strip_keeps_ios_from_blurring_the_header(logged_in):
+    """iOS 26 blurs the top of Home Screen apps unless WebKit finds a fixed, full-width,
+    solid box at the top centre. #gp-top-edge is that box; the progress bar rides inside it,
+    and it stays above the page but below pop-ups."""
     page = logged_in
     page.goto("/garden")
+    hit = page.evaluate("""() => {
+        let el = document.elementFromPoint(innerWidth / 2, 4);
+        while (el && !['fixed', 'sticky'].includes(getComputedStyle(el).position)) el = el.parentElement;
+        if (!el) return null;
+        const r = el.getBoundingClientRect(), cs = getComputedStyle(el);
+        return {id: el.id, top: r.top, width: r.width, height: r.height, bg: cs.backgroundColor, z: +cs.zIndex};
+    }""")
+    assert hit and hit["id"] == "gp-top-edge", hit
+    assert hit["top"] == 0 and hit["width"] >= 0.9 * (390 - 8) and hit["height"] > 10, hit
+    assert hit["bg"] == "rgb(243, 233, 221)", "the page colour, fully opaque"
+    assert hit["z"] < 900, "pop-ups and the lightbox cover it"
+
+    # It must not cover the header's buttons.
+    strip_bottom = hit["top"] + hit["height"]
+    for sel in ("#header-feedback", ".brand-settings", ".brand-label"):
+        assert page.locator(sel).bounding_box()["y"] >= strip_bottom, sel
+
+    # The progress bar sits at the very top, inside the strip.
     page.evaluate("""() => { const b = document.getElementById('gp-bar');
         b.style.transition = 'none'; b.style.opacity = '1'; b.style.animation = 'none'; b.style.width = '60%'; }""")
     bar = page.locator("#gp-bar").bounding_box()
     assert bar["y"] <= 1 and bar["height"] >= 3, bar
     assert page.get_attribute('meta[name="apple-mobile-web-app-status-bar-style"]', "content") == "default"
-    page.screenshot(path="test-results/progress-bar.png", clip={"x": 0, "y": 0, "width": 390, "height": 160})
+    page.screenshot(path="test-results/top-edge.png", clip={"x": 0, "y": 0, "width": 390, "height": 160})
     assert page.js_errors == []
 
 
@@ -956,3 +975,31 @@ def test_auth_pages_show_the_name_once(page, path, title):
 def test_other_pages_keep_the_header_wordmark(page):
     page.goto("/auth/forgot")
     assert page.locator("header .brand-label").is_visible()
+
+
+def test_home_visit_with_fresh_tips_is_quiet(logged_in, db, fake_ai):
+    """Going back to Home with tips from the last few days shows them as they were:
+    no "refreshing" badge and no new batch."""
+    page = logged_in
+    page.api.post("/garden/new", data={"plant_name": "Garlic", "planted_date": "2026-10-01"})
+    fake_ai.stream_chunks = [
+        '{"title": "Mulch the garlic", "detail": "Add straw before the first hard freeze."}\n',
+        '{"title": "Pull spent tomatoes", "detail": "Compost the vines unless they had blight."}\n',
+    ]
+    page.goto("/")
+    page.locator("#tips-content").get_by_text("1 of 2").wait_for()
+    page.wait_for_function("localStorage.getItem('gp_tips_v2')")
+    calls = len(fake_ai.stream_calls)
+
+    page.add_init_script("""window.__badgeShown = false;
+        new MutationObserver(() => { const b = document.getElementById('tips-refreshing');
+          if (b && !b.hidden) window.__badgeShown = true; })
+          .observe(document, {subtree: true, attributes: true, childList: true});""")
+    page.goto("/garden")
+    with page.expect_response(lambda r: "/api/garden-tips" in r.url):
+        page.goto("/")
+    page.wait_for_timeout(300)
+    assert page.locator("#tips-content").get_by_text("1 of 2").is_visible()
+    assert page.evaluate("window.__badgeShown") is False, "no 'refreshing' badge for tips that are still fresh"
+    assert len(fake_ai.stream_calls) == calls
+    assert page.js_errors == []

@@ -223,6 +223,31 @@ class TestGardenTipsStreaming:
         assert len(fake_ai.stream_calls) == 1
         assert db.one("SELECT COUNT(*) AS n FROM garden_tips_timing")["n"] == 1
 
+    @staticmethod
+    def _age_tips(db, user_id, days):
+        import json
+        from datetime import datetime, timedelta
+        when = (datetime.utcnow() - timedelta(days=days)).isoformat() + "Z"
+        tips = [{**t, "generated_at": when} for t in stored_tips(db, user_id)]
+        db.run("UPDATE users SET garden_tips = ? WHERE id = ?", (json.dumps(tips), user_id))
+
+    def test_tips_stay_for_a_few_days(self, user_client, db, fake_ai):
+        """New tips come every 3 days, not every visit or every 6 hours."""
+        make_entry(user_client, db, "Garlic")
+        fake_ai.stream_chunks = list(TIP_LINES)
+        user_client.get("/api/garden-tips?stream=1").get_data()
+        self._age_tips(db, user_client.user["id"], 2.9)
+        resp = user_client.get("/api/garden-tips?stream=1")
+        assert resp.mimetype == "application/json" and len(fake_ai.stream_calls) == 1
+
+    def test_tips_renew_after_three_days(self, user_client, db, fake_ai):
+        make_entry(user_client, db, "Garlic")
+        fake_ai.stream_chunks = list(TIP_LINES)
+        user_client.get("/api/garden-tips?stream=1").get_data()
+        self._age_tips(db, user_client.user["id"], 3.1)
+        user_client.get("/api/garden-tips?stream=1").get_data()
+        assert len(fake_ai.stream_calls) == 2
+
     def test_refresh_adds_a_new_batch_in_front(self, user_client, db, fake_ai):
         make_entry(user_client, db, "Garlic")
         fake_ai.stream_chunks = list(TIP_LINES)
