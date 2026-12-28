@@ -45,10 +45,6 @@
       Ask your garden assistant
       <svg id="home-chat-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" style="margin-left:auto;transition:transform 0.2s;transform:rotate(180deg)"><path d="M6 9l6 6 6-6"/></svg>
     </button>
-    <div id="home-chat-examples" style="padding:0 20px 6px">
-      <p style="font-size:0.72rem;font-weight:600;text-transform:uppercase;letter-spacing:0.07em;color:var(--muted);margin-bottom:5px">Try asking</p>
-      <p id="home-chat-example-text" style="font-size:0.82rem;color:var(--fg);margin:0;transition:opacity 0.35s;font-style:italic;line-height:1.4;min-height:2.8em">"Add zucchini planted today in front yard zone, variety spineless beauty"</p>
-    </div>
     <div id="home-chat-panel">
       <div id="home-chat-messages" class="home-chat-messages" style="padding:4px 20px 10px;display:flex;flex-direction:column;gap:8px;max-height:380px;overflow-y:auto"></div>
       <div id="home-chat-tip" hidden style="margin:0 20px 8px;padding:7px 8px 7px 11px;background:var(--bg);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--r-md);display:flex;align-items:flex-start;gap:8px">
@@ -70,6 +66,10 @@
           </svg>
         </button>
       </div>
+    </div>
+    <div id="home-chat-examples" style="padding:0 20px 16px">
+      <p style="font-size:0.72rem;font-weight:600;text-transform:uppercase;letter-spacing:0.07em;color:var(--muted);margin-bottom:5px">Try asking</p>
+      <p id="home-chat-example-text" style="font-size:0.82rem;color:var(--fg);margin:0;transition:opacity 0.35s;font-style:italic;line-height:1.4;min-height:2.8em">"Add zucchini planted today in front yard zone, variety spineless beauty"</p>
     </div>
   </div>
 
@@ -748,9 +748,11 @@ document.addEventListener('DOMContentLoaded', function() {
   var tipChip  = document.getElementById('home-chat-tip');
   var tipTitle = document.getElementById('home-chat-tip-title');
   var card     = document.getElementById('home-chat-card');
+  var inputRow = document.getElementById('home-chat-input-row');
   if (!toggle || !panel) return;
   var defaultPlaceholder = input.placeholder;
   var pendingTip = null;   /* the home-screen tip the next question is about */
+  var asked = false;       /* something was sent this page view, even if no reply yet */
 
   var STORAGE_KEY = 'home_chat_v1';
   var saved = {};
@@ -763,10 +765,12 @@ document.addEventListener('DOMContentLoaded', function() {
     try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify({open: isOpen, history: history.slice(-20)})); } catch(_) {}
   }
 
-  // Examples show whenever there's no conversation to look at: while collapsed, or open with
-  // nothing asked yet this session.
+  // Examples sit under the input and show only until something has been asked this session.
   function syncExamples() {
-    if (examples) examples.hidden = isOpen && (history.length > 0 || !!pendingTip);
+    if (!examples) return;
+    examples.hidden = asked || history.length > 0 || !!pendingTip;
+    // Sit closer to the input while the examples are underneath it.
+    if (inputRow) inputRow.style.paddingBottom = examples.hidden ? '18px' : '8px';
   }
   function openPanel() {
     panel.hidden = false;
@@ -873,7 +877,7 @@ document.addEventListener('DOMContentLoaded', function() {
     var tip = pendingTip;
     bubble('user', text, tip);
     setPendingTip(null);
-    if (examples) examples.hidden = true;
+    asked = true; syncExamples();
     var spin = spinnerBubble();
 
     try {

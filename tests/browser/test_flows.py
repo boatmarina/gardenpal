@@ -861,19 +861,29 @@ def test_admin_clear_reset_log(logged_in, db):
     assert page.js_errors == []
 
 
-def test_home_assistant_has_no_gap_above_input(logged_in):
+def test_home_assistant_examples_sit_below_input_until_chatting(logged_in):
     page = logged_in
     page.goto("/")
     page.wait_for_selector("#home-chat-input")
+    # No empty strip or divider above the input before the first message.
     assert page.locator("#home-chat-messages").is_hidden()
-    examples = page.locator("#home-chat-example-text").bounding_box()
-    row = page.locator("#home-chat-input-row").bounding_box()
-    assert row["y"] - (examples["y"] + examples["height"]) <= 10
     assert page.evaluate("getComputedStyle(document.getElementById('home-chat-input-row')).borderTopStyle") == "none"
-    page.screenshot(path="test-results/home-header.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
-    # Once there are messages the list shows again.
-    page.evaluate("document.getElementById('home-chat-messages').innerHTML = '<div>hi</div>'")
-    assert page.locator("#home-chat-messages").is_visible()
+    toggle = page.locator("#home-chat-toggle").bounding_box()
+    row = page.locator("#home-chat-input-row").bounding_box()
+    examples = page.locator("#home-chat-examples").bounding_box()
+    assert row["y"] - (toggle["y"] + toggle["height"]) <= 16
+    assert examples["y"] >= row["y"] + row["height"] - 1
+    page.locator("#home-chat-card").screenshot(path="test-results/home-assistant.png")
+
+    # With a conversation this session the examples go away, even after a reload.
+    page.evaluate("""sessionStorage.setItem('home_chat_v1', JSON.stringify(
+        {open: true, history: [{role: 'user', content: 'hi'}, {role: 'assistant', content: 'Hello!'}]}))""")
+    page.reload()
+    page.wait_for_selector("#home-chat-input")
+    assert page.locator("#home-chat-examples").is_hidden()
+    page.click("#home-chat-toggle")
+    assert page.locator("#home-chat-examples").is_hidden()
+    assert page.js_errors == []
 
 
 def test_header_feedback_pill_sits_beside_the_wordmark(logged_in):

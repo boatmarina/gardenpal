@@ -161,3 +161,12 @@ class TestAdminView:
         page = other.get("/tools").data.decode()
         assert "Secret bug text" not in page and 'id="admin-feedback"' not in page
         assert "Secret bug text" not in other.get("/feedback").data.decode()
+
+
+class TestWhatsNew:
+    def test_feedback_entry_shows_once_to_existing_users(self, user_client, db):
+        assert "Tell us what&#39;s broken" not in user_client.get("/").data.decode()
+        db.run("UPDATE users SET whats_new_seen = '2026-11-a' WHERE id = ?", (user_client.user["id"],))
+        page = user_client.get("/").data.decode()
+        assert "Tell us what&#39;s broken" in page and "Tap Feedback at the top of any page" in page
+        assert "Tell us what&#39;s broken" not in user_client.get("/").data.decode()

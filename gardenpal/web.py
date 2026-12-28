@@ -305,8 +305,8 @@ def create_app() -> Flask:
         {
             "version": "2026-12-c",
             "title": "Tell us what's broken, or what you'd like",
-            "body": "GardenPal is in beta and your feedback shapes it. Tap the speech-bubble icon at the top of any page, or use Send feedback in Settings, to report a bug or suggest an idea. You can attach a screenshot, and we'll reply by email if you leave your address.",
-            "draft": True,
+            "body": "GardenPal is in beta and your feedback shapes it. Tap Feedback at the top of any page, or use Send feedback in Settings, to report a bug or suggest an idea. You can attach a screenshot, and we'll reply by email if you leave your address.",
+            "draft": False,
         },
         {
             "version": "2026-11-a",
