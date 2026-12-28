@@ -3,6 +3,7 @@
 {% block title %}Create account · GardenPal{% endblock %}
 
 {% block content %}
+<div class="auth-page">
   <div class="hero" style="padding-bottom:20px">
     <h1 class="hero-title">Start growing.</h1>
     <p class="hero-sub">Create your free GardenPal account.</p>
@@ -28,12 +29,10 @@
       </label>
       <button type="submit" style="margin-top:4px">Create account</button>
     </form>
-    <p class="muted" style="margin-top:12px;font-size:0.78rem;line-height:1.5">
-      By creating an account you agree to how GardenPal handles your data, described in the
-      <a href="{{ url_for('privacy', **{'from': 'signup'}) }}" style="color:var(--green-mid)">privacy note</a>.
-    </p>
     <p class="muted" style="margin-top:16px;font-size:0.85rem">
       Already have an account? <a href="{{ url_for('login') }}" style="color:var(--green-mid)">Log in</a>
     </p>
   </div>
+  <p class="auth-footer auth-footer-bottom" id="signup-footer"><a href="{{ url_for('privacy', **{'from': 'signup'}) }}">Privacy</a></p>
+</div>
 {% endblock %}

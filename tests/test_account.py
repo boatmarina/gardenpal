@@ -237,7 +237,9 @@ class TestPrivacyPage:
 
     def test_linked_from_settings_signup_and_login(self, client, user_client):
         assert b'href="/privacy"' in user_client.get("/tools").data
-        assert b'href="/privacy?from=signup"' in client.get("/auth/signup").data
+        page = client.get("/auth/signup").data.decode()
+        assert 'href="/privacy?from=signup"' in page and 'id="signup-footer"' in page
+        assert "By creating an account" not in page
         assert b'href="/privacy"' in client.get("/auth/login").data
 
     @pytest.mark.parametrize("path,href,label", [
