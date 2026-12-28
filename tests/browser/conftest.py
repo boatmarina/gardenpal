@@ -60,7 +60,7 @@ class _InFlight:
             raise
         return _ClosingBody(body, done)
 
-    def wait_idle(self, timeout=3.0):
+    def wait_idle(self, timeout=10.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             with self.lock:
@@ -74,10 +74,21 @@ class _InFlight:
 
 class _ClosingBody:
     def __init__(self, body, on_close):
-        self.body, self.on_close, self.closed = body, on_close, False
+        self.body, self.on_close, self.closed, self.finished = body, on_close, False, False
 
     def __iter__(self):
-        return iter(self.body)
+        # Count the request as finished once its body has been sent, without waiting for the
+        # server to call close(): werkzeug skips close() when the browser has already hung up,
+        # which used to leave the count stuck so every later test waited out the timeout.
+        try:
+            yield from self.body
+        finally:
+            self._finish()
+
+    def _finish(self):
+        if not self.finished:
+            self.finished = True
+            self.on_close()
 
     def close(self):
         if self.closed:
@@ -87,7 +98,7 @@ class _ClosingBody:
             if hasattr(self.body, "close"):
                 self.body.close()
         finally:
-            self.on_close()
+            self._finish()
 
 
 _IN_FLIGHT = None
