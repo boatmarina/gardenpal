@@ -250,6 +250,18 @@
   </section>
   </div>
   {% endif %}
+
+  {% if feature_garden_zones and grown_before %}
+  <div id="zone-history" class="card" style="margin-top:16px;padding:12px 16px">
+    <p style="font-size:0.72rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:var(--muted);margin:0 0 6px">Grown here before</p>
+    {% for year, entries in grown_before %}
+    <p class="zone-history-year" style="margin:6px 0 0;font-size:0.84rem;line-height:1.5">
+      <strong>{{ year }}</strong>
+      {% for ge in entries %}<a href="{{ url_for('garden_detail', entry_id=ge.id, from_zone=zone.id) }}" style="color:var(--fg)">{{ ge.plant_name }}</a>{% if ge.location_name %} <span class="muted">({{ ge.location_name }})</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}
+    </p>
+    {% endfor %}
+  </div>
+  {% endif %}
 {% endblock %}
 
 {% block scripts %}

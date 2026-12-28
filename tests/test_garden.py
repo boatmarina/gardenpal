@@ -217,3 +217,90 @@ class TestIsolation:
         assert row["plant_name"] == "Secret squash"
         assert not row["done_for_season"]
         assert db.one("SELECT 1 AS x FROM garden_photos") is None
+
+
+class TestEdiblesBySeason:
+    """Edibles shows one season at a time, chosen with the year selector at the top."""
+
+    def _seed(self, db, uid):
+        from tests.test_diary import add_edible
+        ids = {}
+        ids["zucchini"] = add_edible(db, uid, "Zucchini", "2026-06-01", notes=[("2026-08-15", "Too many")])
+        ids["garlic"] = add_edible(db, uid, "Garlic", "2026-10-20")          # still growing over winter
+        ids["beans"] = add_edible(db, uid, "Bush beans", "2026-06-10")
+        db.run("UPDATE garden_entries SET done_for_season = 1 WHERE id IN (?, ?)", (ids["zucchini"], ids["beans"]))
+        ids["peas"] = add_edible(db, uid, "Snap pea", "2027-03-01")
+        ids["kale"] = add_edible(db, uid, "Kale", "2026-09-01", notes=[("2027-02-01", "Still picking")])
+        db.run("UPDATE garden_entries SET done_for_season = 1 WHERE id = ?", (ids["kale"],))
+        return ids
+
+    def test_this_season_by_default(self, user_client, db):
+        from tests.test_diary import on
+        self._seed(db, user_client.user["id"])
+        page = on(user_client, "2027-03-05").get("/garden").data.decode()
+        assert "Snap pea" in page
+        assert "Garlic" in page, "still marked growing, so it carries into this season"
+        assert "Kale" in page, "had a note this season"
+        assert "Zucchini" not in page and "Bush beans" not in page, "finished last season"
+
+    def test_selector_lists_seasons_newest_first(self, user_client, db):
+        from tests.test_diary import on
+        self._seed(db, user_client.user["id"])
+        page = on(user_client, "2027-03-05").get("/garden").data.decode()
+        assert 'id="season-year"' in page
+        assert page.index('<option value="2027" selected') < page.index('<option value="2026"')
+
+    def test_past_season(self, user_client, db):
+        from tests.test_diary import on
+        self._seed(db, user_client.user["id"])
+        page = on(user_client, "2027-03-05").get("/garden?year=2026").data.decode()
+        for name in ("Zucchini", "Bush beans", "Garlic", "Kale"):
+            assert name in page, name
+        assert "Snap pea" not in page
+        assert '<option value="2026" selected' in page and "What you grew in 2026." in page
+
+    def test_undated_plants_belong_to_this_season(self, user_client, db):
+        from tests.test_diary import on
+        self._seed(db, user_client.user["id"])
+        make_entry(user_client, db, "Mystery squash", planted_date="")
+        on(user_client, "2027-03-05")
+        assert "Mystery squash" in user_client.get("/garden").data.decode()
+        assert "Mystery squash" not in user_client.get("/garden?year=2026").data.decode()
+
+    def test_bad_year_falls_back_to_this_season(self, user_client, db):
+        from tests.test_diary import on
+        self._seed(db, user_client.user["id"])
+        on(user_client, "2027-03-05")
+        for bad in ("abc", "2019", "2030"):
+            assert '<option value="2027" selected' in user_client.get(f"/garden?year={bad}").data.decode()
+
+    def test_no_selector_with_one_season(self, user_client, db):
+        make_entry(user_client, db, "Tomato")
+        assert b'id="season-year"' not in user_client.get("/garden").data
+
+    def test_past_season_plant_page_links_back_to_that_season(self, user_client, db):
+        from tests.test_diary import on
+        ids = self._seed(db, user_client.user["id"])
+        page = on(user_client, "2027-03-05").get("/garden?year=2026").data.decode()
+        assert f'href="/garden/{ids["zucchini"]}?from_year=2026"' in page
+        detail = user_client.get(f"/garden/{ids['zucchini']}?from_year=2026").data.decode()
+        assert 'href="/garden?year=2026"' in detail
+
+    def test_another_users_seasons_stay_private(self, app, user_client, db):
+        from tests.test_diary import on
+        self._seed(db, user_client.user["id"])
+        other = on(app.test_client(), "2027-03-05")
+        signup(other, "neighbour")
+        page = other.get("/garden?year=2026").data.decode()
+        assert "Zucchini" not in page and 'id="season-year"' not in page
+
+
+def test_looking_at_a_past_season_is_logged_for_the_admin(user_client, db):
+    from tests.test_diary import add_edible, on
+    add_edible(db, user_client.user["id"], "Zucchini", "2026-06-01")
+    on(user_client, "2027-03-05").get("/garden")
+    assert db.one("SELECT 1 AS x FROM activity_log WHERE action = 'edibles_past_season'") is None
+    user_client.get("/garden?year=2026")
+    assert db.one("SELECT item_name FROM activity_log WHERE action = 'edibles_past_season'")["item_name"] == "2026"
+    db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
+    assert "past season in Edibles" in user_client.get("/tools").data.decode()

@@ -307,6 +307,12 @@ def create_app() -> Flask:
     # WHATS_NEW_VERSION is the newest published (non-draft) entry, so drafts never count as "seen".
     WHATS_NEW_CHANGELOG = [
         {
+            "version": "2027-01-a",
+            "title": "Ready for a new season",
+            "body": "Edibles now shows one season at a time: use the Season picker at the top to look back at last year. Beds show what's growing this season, with what grew there before listed underneath. Your diary keeps every season too: pick the year at the top of the diary, or open past seasons from Settings.",
+            "draft": True,
+        },
+        {
             "version": "2026-12-c",
             "title": "Tell us what's broken, or what you'd like",
             "body": "GardenPal is in beta and your feedback shapes it. Tap Feedback at the top of any page, or use Send feedback in Settings, to report a bug or suggest an idea. You can attach a screenshot, and we'll reply by email if you leave your address.",
@@ -1211,6 +1217,7 @@ self.addEventListener('fetch', function(e) {
             watering_alerts=watering_alerts,
             ff_weather=True,
             today=today,
+            diary_prompt_year=_diary_prompt_due(db, user_id, ids, today),
         )
 
     @app.route("/weather/data")
@@ -2259,10 +2266,13 @@ self.addEventListener('fetch', function(e) {
                 f"       next_fertilization_generated_at,"
                 f"       fertilization_frequency_days, fertilization_cutoff_date,"
                 f"       last_fertilized_date"
+                f"       , done_for_season"
                 f" FROM garden_entries"
                 f" WHERE zone_id = ? AND user_id IN {user_ph} ORDER BY plant_name ASC",
                 [zone_id] + id_args,
             ).fetchall()
+        # This season's edibles only; earlier ones are listed as history.
+        garden_entries, grown_before = _split_by_season(db, garden_entries, int(_local_today()[:4]))
         ff_water = _feature_watering(g.user)
         ff_fert = _feature_fertilization(g.user)
         today = _local_today()
@@ -2279,7 +2289,8 @@ self.addEventListener('fetch', function(e) {
         beds = _zone_beds(db, zone_id)
         return render_template("yard_zone_detail.html", zone=zone, plants=plants, tags_map=tags_map,
                                shared_names=shared_names, feature_garden_zones=feature_gz,
-                               garden_entries=garden_entries, ff_water=ff_water, ff_fert=ff_fert,
+                               garden_entries=garden_entries, grown_before=grown_before,
+                               ff_water=ff_water, ff_fert=ff_fert,
                                today=today, water_deadline=water_deadline, fert_deadline=fert_deadline,
                                plant_pill_map=plant_pill_map, ge_pill_map=ge_pill_map,
                                beds=beds, sun_options=BED_SUN_OPTIONS, type_options=BED_TYPE_OPTIONS,
@@ -2347,6 +2358,8 @@ self.addEventListener('fetch', function(e) {
             " WHERE zone_id = ? AND lower(TRIM(location_name)) = lower(?) ORDER BY plant_name ASC",
             (bed["zone_id"], bed["name"]),
         ).fetchall()
+        # This season's edibles; what grew here in earlier seasons is the bed's history.
+        plants, grown_before = _split_by_season(db, plants, int(_local_today()[:4]))
         # Other beds in the zone this one could be merged into. A bed whose name this bed's name
         # starts with ("Raised bed 1" for "Raised bed 1 – north end") is suggested first.
         merge_targets = [
@@ -2371,7 +2384,8 @@ self.addEventListener('fetch', function(e) {
             " WHERE n.bed_id = ? ORDER BY n.note_date DESC NULLS LAST, n.created_at DESC",
             (bed_id,),
         ).fetchall()
-        return render_template("yard_bed_detail.html", bed=bed, plants=plants, ornamentals=ornamentals, notes=notes,
+        return render_template("yard_bed_detail.html", bed=bed, plants=plants, grown_before=grown_before,
+                               ornamentals=ornamentals, notes=notes,
                                merge_targets=merge_targets, spot_max=BED_SPOT_MAX, sun_max=BED_SUN_MAX,
                                sun_options=BED_SUN_OPTIONS, type_options=BED_TYPE_OPTIONS,
                                today=_local_today(), name_max=BED_NAME_MAX, size_max=BED_SIZE_MAX)
@@ -3214,15 +3228,26 @@ self.addEventListener('fetch', function(e) {
         return submitted
 
     def _zone_beds(db, zone_id):
-        return db.execute(
+        """The zone's beds, each with plant_count = this season's edibles + its ornamentals."""
+        beds = [dict(b) for b in db.execute(
             "SELECT b.*,"
-            " (SELECT COUNT(*) FROM garden_entries ge WHERE ge.zone_id = b.zone_id"
-            "    AND lower(TRIM(ge.location_name)) = lower(b.name))"
-            "  + (SELECT COUNT(*) FROM yard_plants yp WHERE yp.bed_id = b.id) AS plant_count,"
+            " (SELECT COUNT(*) FROM yard_plants yp WHERE yp.bed_id = b.id) AS plant_count,"
             " (SELECT COUNT(*) FROM yard_bed_notes n WHERE n.bed_id = b.id) AS note_count"
             " FROM yard_beds b WHERE b.zone_id = ? ORDER BY lower(b.name)",
             (zone_id,),
+        ).fetchall()]
+        edibles = db.execute(
+            "SELECT id, planted_date, done_for_season, lower(TRIM(location_name)) AS bed_key"
+            " FROM garden_entries WHERE zone_id = ? AND location_name IS NOT NULL",
+            (zone_id,),
         ).fetchall()
+        current, _ = _split_by_season(db, edibles, int(_local_today()[:4]))
+        per_bed = {}
+        for e in current:
+            per_bed[e["bed_key"]] = per_bed.get(e["bed_key"], 0) + 1
+        for b in beds:
+            b["plant_count"] += per_bed.get(b["name"].lower(), 0)
+        return beds
 
     def _get_bed(db, bed_id):
         """The bed if the current user (or their garden partner) owns its zone, else None."""
@@ -3768,9 +3793,9 @@ self.addEventListener('fetch', function(e) {
                 " ORDER BY al.logged_at DESC LIMIT 300"
             ).fetchall()
             diary_activity = db.execute(
-                "SELECT al.action, al.logged_at, u.username"
+                "SELECT al.action, al.item_name, al.logged_at, u.username"
                 " FROM activity_log al JOIN users u ON u.id = al.user_id"
-                " WHERE al.action IN ('diary_opened', 'diary_print')"
+                " WHERE al.action IN ('diary_opened', 'diary_print', 'diary_prompt_shown', 'edibles_past_season')"
                 " ORDER BY al.logged_at DESC LIMIT 200"
             ).fetchall()
             bed_activity = db.execute(
@@ -3819,7 +3844,10 @@ self.addEventListener('fetch', function(e) {
         garden_shares        = [{"id": r["id"], "partner_name": r["partner_name"]} for r in share_rows if r["confirmed"]]
         garden_shares_in     = [{"id": r["id"], "partner_name": r["partner_name"]} for r in share_rows if not r["confirmed"] and r["requested_by"] != uid]
         garden_shares_out    = [{"id": r["id"], "partner_name": r["partner_name"]} for r in share_rows if not r["confirmed"] and r["requested_by"] == uid]
+        this_year = int(_local_today()[:4])
+        past_diary_years = [y for y in _diary_years(db, _shared_user_ids(db, uid), this_year) if y != this_year]
         return render_template("settings.html", user=g.user, all_users=users_with_stats,
+                               past_diary_years=past_diary_years,
                                perenual_log=perenual_log,
                                chat_error_log=chat_error_log,
                                app_error_log=app_error_log,
@@ -4095,30 +4123,122 @@ self.addEventListener('fetch', function(e) {
             headers={"Content-Disposition": 'attachment; filename="gardenpal-garden.csv"'},
         )
 
-    @app.route("/export/diary")
-    @login_required
-    def export_diary():
-        db = get_db()
-        user_id = g.user["id"]
-        _log_activity(db, user_id, "diary_opened", "diary")
-        db.commit()
-        ids = _shared_user_ids(db, user_id)
-        ph, id_args = _in_ids(ids)
+    # ── Seasons ─────────────────────────────────────────────────────────────
+    # A season is a calendar year. An edible belongs to the seasons it was planted in or has
+    # growth-log notes in; this season also keeps anything from earlier that's still growing.
+    def _entry_note_years(db, entry_ids):
+        """{entry id: {years with growth-log notes}}."""
+        found = {}
+        entry_ids = list(entry_ids)
+        if not entry_ids:
+            return found
+        id_ph = "(" + ",".join(["?"] * len(entry_ids)) + ")"
+        for row in db.execute(
+            f"SELECT DISTINCT entry_id, substr(photo_date, 1, 4) AS y FROM garden_photos"
+            f" WHERE entry_id IN {id_ph} AND photo_date IS NOT NULL",
+            entry_ids,
+        ).fetchall():
+            if (row["y"] or "").isdigit():
+                found.setdefault(row["entry_id"], set()).add(int(row["y"]))
+        return found
 
-        today = _local_today()
-        current_year = today[:4]
-        season_start = f"{current_year}-01-01"
+    def _entry_years(entry, note_years):
+        ys = set(note_years.get(entry["id"], ()))
+        py = str(entry["planted_date"] or "")[:4]
+        if py.isdigit():
+            ys.add(int(py))
+        return ys
 
-        # Weather summary for diary header
-        weather_json = None
+    def _entry_in_season(entry, note_years, season, this_year):
+        ys = _entry_years(entry, note_years)
+        if not ys:
+            return season == this_year  # no planting date and no notes: this season
+        if season in ys:
+            return True
+        return season == this_year and not entry["done_for_season"] and min(ys) < season
+
+    def _split_by_season(db, entries, this_year):
+        """(this season's entries, [(year, [entries]) grown before, newest year first])."""
+        note_years = _entry_note_years(db, [e["id"] for e in entries])
+        current, before = [], {}
+        for e in entries:
+            if _entry_in_season(e, note_years, this_year, this_year):
+                current.append(e)
+            else:
+                before.setdefault(max(_entry_years(e, note_years)), []).append(e)
+        return current, sorted(before.items(), reverse=True)
+
+    # ── New-year diary pop-up ───────────────────────────────────────────────
+    # On the first visit to Home on each of the first 2 days someone opens the app in a new
+    # year, offer last season's diary. Opening it from the pop-up stops it for good.
+    # users.diary_prompt holds {"year": 2026, "days": ["2027-01-02", ...], "opened": false}.
+    DIARY_PROMPT_DAYS = 2
+
+    def _diary_prompt_state(db, user_id, year):
+        row = db.execute("SELECT diary_prompt FROM users WHERE id = ?", (user_id,)).fetchone()
         try:
-            import json as _json
-            location_str = (g.user.get("location") or "").strip()
-            payload = _weather_payload(db, user_id, location_str)
-            if "error" not in payload:
-                weather_json = _json.dumps(payload)
+            state = json.loads(row["diary_prompt"]) if row and row["diary_prompt"] else {}
         except Exception:
-            pass
+            state = {}
+        if not isinstance(state, dict) or state.get("year") != year:
+            state = {"year": year, "days": [], "opened": False}
+        return state
+
+    def _diary_prompt_due(db, user_id, ids, today):
+        """The past season to offer in the pop-up on this Home visit, or None. Records the showing."""
+        try:
+            if g.get("real_admin") or g.get("whats_new_entries"):
+                return None  # not while an admin views as someone, and never on top of What's New
+            year = int(today[:4]) - 1
+            if year not in _diary_years(db, ids, year + 1):
+                return None  # nothing from last season to put in a diary
+            state = _diary_prompt_state(db, user_id, year)
+            days = state.get("days") or []
+            if state.get("opened") or today in days or len(days) >= DIARY_PROMPT_DAYS:
+                return None
+            state["days"] = days + [today]
+            db.execute("UPDATE users SET diary_prompt = ? WHERE id = ?", (json.dumps(state), user_id))
+            _log_activity(db, user_id, "diary_prompt_shown", str(year))
+            db.commit()
+            return year
+        except Exception:
+            db.rollback()
+            return None
+
+    def _diary_prompt_opened(db, user_id, year):
+        """Opening the diary from the pop-up: don't offer it again. The caller commits."""
+        state = _diary_prompt_state(db, user_id, year)
+        state["opened"] = True
+        db.execute("UPDATE users SET diary_prompt = ? WHERE id = ?", (json.dumps(state), user_id))
+
+    def _diary_years(db, ids, this_year):
+        """Seasons that have something for the diary (edibles planted, growth-log entries,
+        ornamental notes), newest first. This year is always offered."""
+        ph, id_args = _in_ids(ids)
+        found = {this_year}
+        for sql in (
+            f"SELECT DISTINCT substr(planted_date, 1, 4) AS y FROM garden_entries WHERE user_id IN {ph}",
+            f"SELECT DISTINCT substr(photo_date, 1, 4) AS y FROM garden_photos WHERE user_id IN {ph}",
+            f"SELECT DISTINCT substr(note_date, 1, 4) AS y FROM plant_notes WHERE user_id IN {ph}",
+        ):
+            for row in db.execute(sql, id_args).fetchall():
+                y = row["y"] or ""
+                if len(y) == 4 and y.isdigit() and 1900 < int(y) <= this_year:
+                    found.add(int(y))
+        return sorted(found, reverse=True)
+
+    def _diary_year_arg(years, this_year):
+        """The ?year= asked for, if it's one of the diary's seasons; otherwise this year."""
+        try:
+            y = int(request.args.get("year", ""))
+        except ValueError:
+            return this_year
+        return y if y in years else this_year
+
+    def _diary_data(db, ids, year):
+        """Everything the diary page and PDF show for one season (a calendar year)."""
+        ph, id_args = _in_ids(ids)
+        season_start, season_end = f"{year}-01-01", f"{year + 1}-01-01"
 
         # ── Zones ──────────────────────────────────────────────────────────
         zones = db.execute(
@@ -4137,14 +4257,14 @@ self.addEventListener('fetch', function(e) {
                 LEFT JOIN yard_zones yz ON yz.id = ge.zone_id
                 WHERE ge.user_id IN {ph}
                 AND (
-                    ge.planted_date >= ?
+                    (ge.planted_date >= ? AND ge.planted_date < ?)
                     OR ge.id IN (
                         SELECT DISTINCT entry_id FROM garden_photos
-                        WHERE photo_date >= ? AND entry_id IS NOT NULL
+                        WHERE photo_date >= ? AND photo_date < ? AND entry_id IS NOT NULL
                     )
                 )
                 ORDER BY ge.zone_id NULLS LAST, ge.plant_name ASC, ge.variety ASC NULLS LAST""",
-            id_args + [season_start, season_start],
+            id_args + [season_start, season_end, season_start, season_end],
         ).fetchall()
 
         # ── Growth log for those edibles ────────────────────────────────────
@@ -4158,8 +4278,9 @@ self.addEventListener('fetch', function(e) {
                     FROM garden_photos gp
                     WHERE gp.entry_id IN {eid_ph}
                     AND (gp.image_path IS NOT NULL OR (gp.notes IS NOT NULL AND gp.notes != ''))
+                    AND (gp.photo_date IS NULL OR gp.photo_date < ?)
                     ORDER BY gp.photo_date ASC NULLS LAST, gp.created_at ASC""",
-                eids,
+                eids + [season_end],
             ).fetchall():
                 growth_log.setdefault(row["entry_id"], []).append(row)
 
@@ -4168,8 +4289,9 @@ self.addEventListener('fetch', function(e) {
         for row in db.execute(
             f"SELECT item_name, MAX(logged_at) AS logged_at FROM activity_log"
             f" WHERE user_id IN {ph} AND action = 'garden_done_season'"
+            f" AND logged_at >= ? AND logged_at < ?"
             f" GROUP BY item_name",
-            id_args,
+            id_args + [season_start, season_end],
         ).fetchall():
             done_season_dates[(row["item_name"] or "").lower()] = row["logged_at"][:10]
 
@@ -4217,8 +4339,9 @@ self.addEventListener('fetch', function(e) {
             for row in db.execute(
                 f"""SELECT plant_id, note_date, notes FROM plant_notes
                     WHERE plant_id IN {oid_ph}
+                    AND (note_date IS NULL OR (note_date >= ? AND note_date < ?))
                     ORDER BY note_date ASC NULLS LAST, created_at ASC""",
-                oids,
+                oids + [season_start, season_end],
             ).fetchall():
                 plant_notes_map.setdefault(row["plant_id"], []).append(row)
 
@@ -4232,8 +4355,7 @@ self.addEventListener('fetch', function(e) {
             if row["zone_name"] not in orn_zones.get(row["pname"], []):
                 orn_zones.setdefault(row["pname"], []).append(row["zone_name"])
 
-        return render_template(
-            "diary_export.html",
+        return dict(
             zones=zones,
             edibles=edibles,
             growth_log=growth_log,
@@ -4244,7 +4366,41 @@ self.addEventListener('fetch', function(e) {
             tags_map=tags_map,
             orn_zones=orn_zones,
             plant_notes_map=plant_notes_map,
-            current_year=current_year,
+        )
+
+    @app.route("/export/diary")
+    @login_required
+    def export_diary():
+        db = get_db()
+        user_id = g.user["id"]
+        ids = _shared_user_ids(db, user_id)
+        today = _local_today()
+        years = _diary_years(db, ids, int(today[:4]))
+        year = _diary_year_arg(years, int(today[:4]))
+        from_prompt = request.args.get("from") == "prompt"
+        _log_activity(db, user_id, "diary_opened", f"{year} (from new-year pop-up)" if from_prompt else str(year))
+        if from_prompt:
+            _diary_prompt_opened(db, user_id, year)
+        db.commit()
+
+        # Weather summary for diary header
+        weather_json = None
+        try:
+            import json as _json
+            location_str = (g.user.get("location") or "").strip()
+            payload = _weather_payload(db, user_id, location_str, year=year)
+            if "error" not in payload:
+                weather_json = _json.dumps(payload)
+        except Exception:
+            pass
+
+        data = _diary_data(db, ids, year)
+        return render_template(
+            "diary_export.html",
+            **data,
+            diary_years=years,
+            current_year=str(year),
+            is_this_year=year == int(today[:4]),
             today=today,
             weather_json=weather_json,
         )
@@ -4262,108 +4418,11 @@ self.addEventListener('fetch', function(e) {
         db = get_db()
         user_id = g.user["id"]
         ids = _shared_user_ids(db, user_id)
-        ph, id_args = _in_ids(ids)
-
         today = _local_today()
-        current_year = today[:4]
-        season_start = f"{current_year}-01-01"
-
-        zones = db.execute(
-            f"SELECT id, name, description FROM yard_zones WHERE user_id IN {ph} ORDER BY name ASC",
-            id_args,
-        ).fetchall()
-
-        edibles = db.execute(
-            f"""SELECT ge.id, ge.plant_name, ge.variety, ge.location_type, ge.location_name,
-                       ge.planted_date, ge.planting_method, ge.notes, ge.zone_id,
-                       ge.last_fertilized_date, ge.last_fertilizer_type,
-                       ge.done_for_season,
-                       yz.name AS zone_name
-                FROM garden_entries ge
-                LEFT JOIN yard_zones yz ON yz.id = ge.zone_id
-                WHERE ge.user_id IN {ph}
-                AND (
-                    ge.planted_date >= ?
-                    OR ge.id IN (
-                        SELECT DISTINCT entry_id FROM garden_photos
-                        WHERE photo_date >= ? AND entry_id IS NOT NULL
-                    )
-                )
-                ORDER BY ge.zone_id NULLS LAST, ge.plant_name ASC, ge.variety ASC NULLS LAST""",
-            id_args + [season_start, season_start],
-        ).fetchall()
-
-        growth_log = {}
-        if edibles:
-            eids = [e["id"] for e in edibles]
-            eid_ph = "({})".format(",".join(["?"] * len(eids)))
-            for row in db.execute(
-                f"""SELECT gp.entry_id, gp.image_path, gp.photo_date, gp.notes,
-                           gp.is_fertilization, gp.fertilizer_type, gp.fertilization_date
-                    FROM garden_photos gp
-                    WHERE gp.entry_id IN {eid_ph}
-                    AND (gp.image_path IS NOT NULL OR (gp.notes IS NOT NULL AND gp.notes != ''))
-                    ORDER BY gp.photo_date ASC NULLS LAST, gp.created_at ASC""",
-                eids,
-            ).fetchall():
-                growth_log.setdefault(row["entry_id"], []).append(row)
-
-        done_season_dates = {}
-        for row in db.execute(
-            f"SELECT item_name, MAX(logged_at) AS logged_at FROM activity_log"
-            f" WHERE user_id IN {ph} AND action = 'garden_done_season'"
-            f" GROUP BY item_name",
-            id_args,
-        ).fetchall():
-            done_season_dates[(row["item_name"] or "").lower()] = row["logged_at"][:10]
-
-        zone_edibles_overview = {}
-        for e in edibles:
-            if e["zone_id"]:
-                zone_edibles_overview.setdefault(e["zone_id"], []).append(e)
-
-        ornamentals = db.execute(
-            f"""SELECT id, name, scientific_name, description, notes,
-                       photo_urls, image_path, image_url,
-                       last_fertilized_date, last_fertilizer_type, next_fertilization_date,
-                       sun_exposure, water_needs, lifecycle, evergreen_status,
-                       plant_form, height_category, size_info,
-                       flowering_schedule, deadheading, deer_resistant
-                FROM plants WHERE user_id IN {ph}
-                ORDER BY name ASC""",
-            id_args,
-        ).fetchall()
-
-        tags_map = {}
-        orn_zones = {}
-        plant_notes_map = {}
-        if ornamentals:
-            oids = [p["id"] for p in ornamentals]
-            oid_ph = "({})".format(",".join(["?"] * len(oids)))
-            for row in db.execute(
-                f"""SELECT pt.plant_id, t.name, t.color
-                    FROM plant_tags pt JOIN tags t ON t.id = pt.tag_id
-                    WHERE pt.plant_id IN {oid_ph} ORDER BY t.name ASC""",
-                oids,
-            ).fetchall():
-                tags_map.setdefault(row["plant_id"], []).append({"name": row["name"], "color": row["color"]})
-            for row in db.execute(
-                f"""SELECT plant_id, note_date, notes FROM plant_notes
-                    WHERE plant_id IN {oid_ph}
-                    ORDER BY note_date ASC NULLS LAST, created_at ASC""",
-                oids,
-            ).fetchall():
-                plant_notes_map.setdefault(row["plant_id"], []).append(row)
-
-        for row in db.execute(
-            f"""SELECT lower(yp.plant_name) AS pname, z.name AS zone_name
-                FROM yard_plants yp JOIN yard_zones z ON z.id = yp.zone_id
-                WHERE yp.user_id IN {ph}
-                ORDER BY yp.plant_name ASC, z.name ASC""",
-            id_args,
-        ).fetchall():
-            if row["zone_name"] not in orn_zones.get(row["pname"], []):
-                orn_zones.setdefault(row["pname"], []).append(row["zone_name"])
+        year = _diary_year_arg(_diary_years(db, ids, int(today[:4])), int(today[:4]))
+        current_year = str(year)
+        data = _diary_data(db, ids, year)
+        ornamentals = data["ornamentals"]
 
         # Collect HTTP photo URLs for ornamentals (local paths not reliable on Vercel)
         import base64 as _b64
@@ -4412,15 +4471,7 @@ self.addEventListener('fetch', function(e) {
 
         html = render_template(
             "diary_pdf.html",
-            zones=zones,
-            edibles=edibles,
-            growth_log=growth_log,
-            done_season_dates=done_season_dates,
-            zone_edibles_overview=zone_edibles_overview,
-            ornamentals=ornamentals,
-            tags_map=tags_map,
-            orn_zones=orn_zones,
-            plant_notes_map=plant_notes_map,
+            **data,
             current_year=current_year,
             today=today,
             photos_b64=photos_b64,
@@ -4582,19 +4633,35 @@ self.addEventListener('fetch', function(e) {
         current_year = date.fromisoformat(today_str).year
         fert_deadline = _local_date_plus(3)
 
-        # All dated entries across all years
-        entries = db.execute(
+        # One season at a time. A season holds what was planted that year or has growth-log
+        # notes that year; this year also keeps anything from earlier that's still growing.
+        all_dated = db.execute(
             f"SELECT * FROM garden_entries WHERE user_id IN {ph} AND planted_date IS NOT NULL"
             " ORDER BY planted_date ASC, plant_name ASC",
             id_args,
         ).fetchall()
+        note_years = _entry_note_years(db, [e["id"] for e in all_dated])
 
-        # Undated entries always shown
+        season_years = sorted({y for e in all_dated for y in _entry_years(e, note_years) if y <= current_year}
+                              | {current_year}, reverse=True)
+        try:
+            season = int(request.args.get("year", ""))
+        except ValueError:
+            season = current_year
+        if season not in season_years:
+            season = current_year
+
+        entries = [e for e in all_dated if _entry_in_season(e, note_years, season, current_year)]
+        if season != current_year:
+            _log_activity(db, uid, "edibles_past_season", str(season))
+            db.commit()
+
+        # Undated entries belong to this season
         unscheduled = db.execute(
             f"SELECT * FROM garden_entries WHERE user_id IN {ph} AND planted_date IS NULL"
             " ORDER BY plant_name ASC",
             id_args,
-        ).fetchall()
+        ).fetchall() if season == current_year else []
 
         # Group by (year, month)
         grouped = defaultdict(list)
@@ -4619,7 +4686,9 @@ self.addEventListener('fetch', function(e) {
             "garden_index.html",
             grouped_entries=grouped_entries,
             unscheduled=unscheduled,
-            current_year=current_year,
+            current_year=season,
+            this_year=current_year,
+            season_years=season_years,
             shared_names=shared_names,
             today=today_str,
             fert_deadline=fert_deadline,
@@ -4848,7 +4917,8 @@ self.addEventListener('fetch', function(e) {
             back_href = url_for("yard_zone_detail", zone_id=from_zone_id)
             back_label = "Zone"
         else:
-            back_href = url_for("garden_index")
+            from_year = request.args.get("from_year", type=int)
+            back_href = url_for("garden_index", year=from_year) if from_year else url_for("garden_index")
             back_label = "Edibles"
         entry_bed = _bed_for_entry(db, entry)
         bed_notes = _bed_notes_for_log(db, entry_bed, entry["done_for_season_at"] if entry["done_for_season"] else None)
@@ -9113,6 +9183,7 @@ def init_db():
         ("users",           "current_suggestion",              "TEXT"),
         ("users",           "garden_tips",                     "TEXT"),
         ("users",           "garden_tips_generated_at",        "TEXT"),
+        ("users",           "diary_prompt",                    "TEXT"),
         ("plants",          "user_id",                         "INTEGER"),
         ("plants",          "scientific_name",                 "TEXT"),
         ("plants",          "lookup_query",                    "TEXT"),
@@ -10444,8 +10515,9 @@ def _weather_fetch_years(lat, lon, years):
     return {y: _weather_summarise_year(by_year[y], y) for y in years if by_year[y]["time"]}
 
 
-def _weather_payload(db, user_id, location_str):
-    """Fetch and return weather data dict. Returns {"error": reason} on failure."""
+def _weather_payload(db, user_id, location_str, year=None):
+    """Fetch and return weather data dict. Returns {"error": reason} on failure.
+    With year, the season shown is that year (a past year is shown in full)."""
     import json as _json
     from datetime import date as _date
 
@@ -10456,7 +10528,8 @@ def _weather_payload(db, user_id, location_str):
         return {"error": "geocode_failed"}
     lat, lon, display_name = geo
 
-    current_year = _date.today().year
+    real_year = _date.today().year
+    current_year = year if year and year < real_year else real_year
     last_year = current_year - 1
     avg_start = current_year - 10
     avg_end = current_year - 1
@@ -10470,7 +10543,7 @@ def _weather_payload(db, user_id, location_str):
         [user_id] + all_years,
     ).fetchall():
         try:
-            max_age_h = 24 * 2 if row["year"] == current_year else 24 * 30
+            max_age_h = 24 * 2 if row["year"] == real_year else 24 * 30
             age_h = (datetime.utcnow() - datetime.fromisoformat(row["fetched_at"])).total_seconds() / 3600
             if age_h < max_age_h:
                 cached[row["year"]] = _json.loads(row["data_json"])
@@ -10532,7 +10605,7 @@ def _weather_payload(db, user_id, location_str):
         "last_year_data": cached.get(last_year),
         "ten_year_avg": ten_year_avg,
         "frost_table": frost_table,
-        "today": _date.today().isoformat(),
+        "today": _date.today().isoformat() if current_year == real_year else f"{current_year}-12-31",
     }
 
 

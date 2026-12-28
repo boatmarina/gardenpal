@@ -1,6 +1,38 @@
 {% extends "base.html" %}
 
 {% block content %}
+  {% if diary_prompt_year %}
+  <div id="diary-prompt" role="dialog" aria-modal="true" aria-labelledby="diary-prompt-title"
+       style="position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,0.45);display:flex;align-items:flex-end;justify-content:center;padding:0 0 calc(20px + env(safe-area-inset-bottom, 0px));box-sizing:border-box">
+    <div style="background:var(--card);border-radius:var(--r-xl) var(--r-xl) var(--r-md) var(--r-md);padding:22px 20px 18px;max-width:480px;width:calc(100% - 32px);max-height:82vh;overflow-y:auto;box-shadow:0 -2px 24px rgba(0,0,0,0.12)">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
+        <p style="font-size:0.65rem;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:var(--green-mid);background:#EEF3EC;border:1px solid #C9D8C4;border-radius:4px;padding:3px 8px;margin:0">Happy new season</p>
+        <button id="diary-prompt-close" type="button" aria-label="Close" style="background:none;border:none;cursor:pointer;color:var(--muted);font-size:1.3rem;line-height:1;padding:2px 4px">×</button>
+      </div>
+      <h2 id="diary-prompt-title" style="font-size:1.15rem;margin:0 0 6px">Your {{ diary_prompt_year }} garden diary is ready</h2>
+      <p style="font-size:0.88rem;color:var(--muted);line-height:1.6;margin:0">
+        A printable record of your {{ diary_prompt_year }} season: what you grew, your growth log and photos,
+        your yard zones and the season's weather. Save it as a PDF or print it to keep.
+      </p>
+      <a id="diary-prompt-open" href="{{ url_for('export_diary', year=diary_prompt_year, **{'from': 'prompt'}) }}"
+         target="_blank" rel="noopener" class="button" style="display:block;text-align:center;text-decoration:none;width:100%;margin-top:18px;box-sizing:border-box">Open my {{ diary_prompt_year }} diary</a>
+      <button id="diary-prompt-later" type="button" class="button button-secondary" style="width:100%;margin-top:8px">Not now</button>
+      <p id="diary-prompt-later-note" style="font-size:0.78rem;color:var(--muted);line-height:1.5;margin:14px 0 0;text-align:center">
+        You can open it any time in <strong>Settings</strong> → <strong>Season Diary</strong> → <strong>Past seasons</strong>.
+      </p>
+    </div>
+  </div>
+  <script>
+  (function() {
+    var overlay = document.getElementById('diary-prompt');
+    function close() { overlay.remove(); }
+    document.getElementById('diary-prompt-close').addEventListener('click', close);
+    document.getElementById('diary-prompt-later').addEventListener('click', close);
+    document.getElementById('diary-prompt-open').addEventListener('click', function() { setTimeout(close, 0); });
+    overlay.addEventListener('click', function(e) { if (e.target === overlay) close(); });
+  })();
+  </script>
+  {% endif %}
   <div class="hero">
     <h1 class="hero-title">GardenPal</h1>
     <p class="hero-sub">Save plants you love. Track what you grow. Remember how it went.</p>

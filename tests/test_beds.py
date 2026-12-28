@@ -761,3 +761,65 @@ class TestDiaryOrder:
         add_ornamental(user_client, db, zone)
         resp = user_client.get("/export/diary.pdf")
         assert resp.status_code == 200 and resp.data[:4] == b"%PDF"
+
+
+class TestBedsBySeason:
+    """A bed (and its zone) lists this season's edibles; earlier ones are its history."""
+
+    def _seed(self, user_client, db):
+        from tests.test_diary import on
+        on(user_client, "2027-04-05")
+        old = make_entry(user_client, db, "Zucchini", zone_name="Middle North", location_name="Bed A",
+                         planted_date="2026-06-01")
+        db.run("UPDATE garden_entries SET done_for_season = 1 WHERE id = ?", (old["id"],))
+        older = make_entry(user_client, db, "Bush beans", zone_name="Middle North", location_name="Bed A",
+                           planted_date="2025-06-01")
+        db.run("UPDATE garden_entries SET done_for_season = 1 WHERE id = ?", (older["id"],))
+        make_entry(user_client, db, "Garlic", zone_name="Middle North", location_name="Bed A",
+                   planted_date="2026-10-20")                 # overwintering, still growing
+        make_entry(user_client, db, "Snap pea", zone_name="Middle North", location_name="Bed A",
+                   planted_date="2027-03-01")
+        zone = db.one("SELECT * FROM yard_zones WHERE name = 'Middle North'")
+        user_client.get(f"/yard/zones/{zone['id']}")  # beds are made from location names here
+        bed = db.one("SELECT * FROM yard_beds WHERE zone_id = ? AND lower(name) = 'bed a'", (zone["id"],))
+        return zone, bed
+
+    def test_bed_page_shows_this_season_and_history(self, user_client, db):
+        zone, bed = self._seed(user_client, db)
+        page = user_client.get(f"/yard/beds/{bed['id']}").data.decode()
+        current, history = page.split('id="bed-history"')
+        assert "Snap pea" in current and "Garlic" in current
+        assert "Zucchini" not in current and "Bush beans" not in current
+        assert "Zucchini" in history and "Bush beans" in history
+        assert history.index(">2026<") < history.index("Zucchini") < history.index(">2025<") < history.index("Bush beans")
+
+    def test_zone_page_and_bed_counts_are_this_season(self, user_client, db):
+        zone, bed = self._seed(user_client, db)
+        page = user_client.get(f"/yard/zones/{zone['id']}").data.decode()
+        current, history = page.split('id="zone-history"')
+        assert "Snap pea" in current and "Zucchini" not in current
+        assert "Zucchini" in history and "2025" in history
+        assert '<span class="bed-chip-count">2</span>' in current
+
+    def test_last_seasons_plants_are_current_in_their_own_season(self, user_client, db):
+        from tests.test_diary import on
+        zone, bed = self._seed(user_client, db)
+        on(user_client, "2026-08-01")
+        page = user_client.get(f"/yard/beds/{bed['id']}").data.decode()
+        current = page.split('id="bed-history"')[0]
+        assert "Zucchini" in current and "Garlic" in current and "Snap pea" not in current
+
+    def test_a_bed_with_only_history_is_not_offered_for_deletion(self, user_client, db):
+        from tests.test_diary import on
+        zone, bed = self._seed(user_client, db)
+        db.run("DELETE FROM garden_entries WHERE plant_name IN ('Snap pea', 'Garlic')")
+        page = user_client.get(f"/yard/beds/{bed['id']}").data.decode()
+        assert "Nothing planted here this season yet." in page
+        assert "Delete bed" not in page and 'id="bed-history"' in page
+
+    def test_another_user_cannot_see_the_history(self, app, user_client, db):
+        zone, bed = self._seed(user_client, db)
+        other = app.test_client()
+        signup(other, "neighbour")
+        assert b"Zucchini" not in other.get(f"/yard/beds/{bed['id']}", follow_redirects=True).data
+        assert b"Zucchini" not in other.get(f"/yard/zones/{zone['id']}", follow_redirects=True).data

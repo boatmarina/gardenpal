@@ -1003,3 +1003,91 @@ def test_home_visit_with_fresh_tips_is_quiet(logged_in, db, fake_ai):
     assert page.evaluate("window.__badgeShown") is False, "no 'refreshing' badge for tips that are still fresh"
     assert len(fake_ai.stream_calls) == calls
     assert page.js_errors == []
+
+
+def test_new_year_diary_popup_and_past_seasons(logged_in):
+    """In the new year, Home offers last season's diary on the first visit of the first two days
+    the app is opened; opening it stops the offer. Settings and the diary link to past seasons."""
+    import datetime as _dt
+    page = logged_in
+    page.api.post("/garden/new", data={"plant_name": "Brandywine tomato", "planted_date": "2026-05-10"})
+
+    def open_home_on(day):
+        page.clock.set_system_time(_dt.datetime.fromisoformat(day + "T09:00:00"))
+        page.goto("/garden")   # sets the local-date cookie the server reads
+        page.goto("/")
+
+    dialog = page.locator("#diary-prompt")
+    open_home_on("2027-01-02")
+    assert dialog.is_visible()
+    assert "Your 2026 garden diary is ready" in dialog.inner_text()
+    assert "Past seasons" in page.inner_text("#diary-prompt-later-note")
+    page.screenshot(path="test-results/diary-new-year-popup.png")
+    page.click("#diary-prompt-later")
+    assert dialog.count() == 0
+
+    page.reload()
+    assert dialog.count() == 0, "once a day"
+
+    open_home_on("2027-01-03")
+    with page.expect_popup() as pop:
+        page.click("#diary-prompt-open")
+    diary = pop.value
+    diary.wait_for_load_state()
+    assert "Edibles — 2026 Season" in diary.inner_text("body")
+    assert dialog.count() == 0, "the pop-up closes when the diary opens"
+
+    # The diary's own year picker switches seasons.
+    assert diary.locator("#diary-year").is_visible()
+    with diary.expect_navigation():
+        diary.select_option("#diary-year", "2027")
+    assert "Edibles — 2027 Season" in diary.inner_text("body")
+    diary.close()
+
+    open_home_on("2027-01-04")
+    assert dialog.count() == 0, "opened once, never again"
+
+    page.goto("/tools")
+    link = page.locator("#past-diaries a", has_text="2026")
+    assert link.is_visible()
+    page.locator("#past-diaries").screenshot(path="test-results/settings-past-diaries.png")
+    assert page.js_errors == []
+
+
+def test_edibles_season_selector_and_bed_history(logged_in, db):
+    import datetime as _dt
+    page = logged_in
+    page.clock.set_system_time(_dt.datetime(2027, 4, 5, 9, 0))
+    for name, planted in (("Zucchini", "2026-06-01"), ("Garlic", "2026-10-20"), ("Snap pea", "2027-03-01")):
+        page.api.post("/garden/new", data={"plant_name": name, "planted_date": planted,
+                                           "zone_name": "Middle North", "location_name": "Bed A"})
+    db.run("UPDATE garden_entries SET done_for_season = 1 WHERE plant_name = 'Zucchini'")
+
+    page.goto("/garden")   # sets the local-date cookie
+    page.goto("/garden")
+    picker = page.locator("#season-year")
+    assert picker.is_visible() and picker.input_value() == "2027"
+    assert page.get_by_text("Snap pea").first.is_visible() and page.get_by_text("Garlic").first.is_visible()
+    assert page.get_by_text("Zucchini").count() == 0
+    page.screenshot(path="test-results/edibles-season-picker.png", clip={"x": 0, "y": 0, "width": 390, "height": 330})
+
+    with page.expect_navigation():
+        picker.select_option("2026")
+    assert "year=2026" in page.url and page.locator("#season-year").input_value() == "2026"
+    page.get_by_text("Zucchini").first.click()
+    page.wait_for_url("**/garden/*")
+    back = page.locator("a.back-btn")
+    assert back.get_attribute("href") == "/garden?year=2026"
+    back.click()
+    page.wait_for_url("**/garden?year=2026")
+
+    zone = db.one("SELECT id FROM yard_zones WHERE name = 'Middle North'")
+    page.goto(f"/yard/zones/{zone['id']}")
+    assert page.locator("#zone-history").get_by_text("Zucchini").is_visible()
+    bed = db.one("SELECT id FROM yard_beds WHERE zone_id = ? AND lower(name) = 'bed a'", (zone["id"],))
+    page.goto(f"/yard/beds/{bed['id']}")
+    history = page.locator("#bed-history")
+    assert history.get_by_text("Zucchini").is_visible() and history.get_by_text("2026").is_visible()
+    history.evaluate("el => el.scrollIntoView({block: 'center'})")
+    page.screenshot(path="test-results/bed-history.png")
+    assert page.js_errors == []

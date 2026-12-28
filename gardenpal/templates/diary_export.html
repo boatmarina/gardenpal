@@ -54,6 +54,18 @@ body {
   transition: background 0.15s;
 }
 .btn-print:hover { background: rgba(255,255,255,0.25); }
+.diary-year {
+  background: rgba(255,255,255,0.15);
+  border: 1px solid rgba(255,255,255,0.3);
+  color: #fff;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+}
+.diary-year option { color: #402E22; }
 .btn-print svg { flex-shrink: 0; }
 
 /* ── Page wrapper ────────────────────────────────────────────────── */
@@ -541,6 +553,13 @@ body {
     GardenPal
   </a>
   <div style="position:relative;display:flex;align-items:center;gap:10px">
+    {% if diary_years and diary_years|length > 1 %}
+    <label for="diary-year" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)">Season</label>
+    <select id="diary-year" class="diary-year" aria-label="Season"
+            onchange="location.href='{{ url_for('export_diary') }}?year=' + this.value">
+      {% for y in diary_years %}<option value="{{ y }}"{% if y|string == current_year %} selected{% endif %}>{{ y }}</option>{% endfor %}
+    </select>
+    {% endif %}
     <button class="btn-print" id="print-btn" onclick="doPrint()">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
         <polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/>

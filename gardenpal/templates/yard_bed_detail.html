@@ -121,10 +121,32 @@
     {% endfor %}
     {% if not plants and not ornamentals %}
     <p style="border-top:1px solid var(--border);padding:12px 16px;margin:0;font-size:0.82rem;color:var(--muted)">
-      No plants here yet. Choose “{{ bed.name }}” as the bed when adding or editing a plant in {{ bed.zone_name }}.
+      {% if grown_before %}Nothing planted here this season yet.{% else %}No plants here yet.{% endif %} Choose “{{ bed.name }}” as the bed when adding or editing a plant in {{ bed.zone_name }}.
     </p>
     {% endif %}
   </div>
+
+  {% if grown_before %}
+  <!-- What grew here in earlier seasons -->
+  <div class="card" id="bed-history" style="margin-top:16px;padding:0;overflow:hidden">
+    <div style="display:flex;align-items:center;gap:7px;padding:12px 16px">
+      <span style="font-size:0.65rem;font-weight:700;letter-spacing:0.13em;text-transform:uppercase;color:var(--muted)">Grown here before</span>
+    </div>
+    {% for year, entries in grown_before %}
+    <div class="bed-history-year" style="border-top:1px solid var(--border);padding:8px 16px 2px;font-size:0.78rem;font-weight:700;color:var(--fg)">{{ year }}</div>
+    {% for ge in entries %}
+    <a href="{{ url_for('garden_detail', entry_id=ge.id, from_zone=bed.zone_id) }}" class="bed-row bed-history-row" style="border-top:none;padding-top:6px;padding-bottom:6px">
+      <span style="flex-shrink:0">{{ plant_icon(ge.plant_name, 22) }}</span>
+      <span style="flex:1;min-width:0">
+        <span class="bed-row-name">{{ ge.plant_name }}</span>
+        {%- if ge.variety or ge.bed_spot %}<span class="bed-row-meta">{{ ge.variety or '' }}{% if ge.variety and ge.bed_spot %} · {% endif %}{{ ge.bed_spot or '' }}</span>{% endif %}
+      </span>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" style="color:var(--muted);flex-shrink:0"><path d="M9 6l6 6-6 6"/></svg>
+    </a>
+    {% endfor %}
+    {% endfor %}
+  </div>
+  {% endif %}
 
   <!-- Bed notes -->
   <div class="card" style="margin-top:16px;padding:0;overflow:hidden">
@@ -202,7 +224,7 @@
   </div>
   {% endif %}
 
-  {% if not plants and not ornamentals %}
+  {% if not plants and not ornamentals and not grown_before %}
   <form method="post" action="{{ url_for('yard_bed_delete', bed_id=bed.id) }}"
         onsubmit="return confirm({{ ('Delete ' ~ bed.name ~ ' and its notes?') | tojson | forceescape }})"
         style="margin-top:24px">
