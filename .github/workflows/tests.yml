@@ -43,7 +43,7 @@ jobs:
         run: python3 -m pip install -q --break-system-packages -r requirements-dev.txt
 
       - name: Run tests
-        run: python3 -m pytest -o addopts="" -q -rfEs --show-capture=no -W ignore::DeprecationWarning
+        run: python3 -m pytest -o addopts="" -q -rfEs --show-capture=no --durations=25 -W ignore::DeprecationWarning
         env:
           COLUMNS: "250"
 

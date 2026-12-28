@@ -7,6 +7,7 @@ Any uncaught JS error or unexpected alert() fails the test. Screenshots of
 failures are written to test-results/.
 """
 
+import sys
 import threading
 import time
 from pathlib import Path
@@ -36,28 +37,42 @@ class _InFlight:
         self.app = app
         self.count = 0
         self.lock = threading.Lock()
+        self.open = []
 
     def _done(self):
         with self.lock:
             self.count -= 1
 
     def __call__(self, environ, start_response):
+        path = environ.get("PATH_INFO", "") + ("?" + environ["QUERY_STRING"] if environ.get("QUERY_STRING") else "")
         with self.lock:
             self.count += 1
+            self.open.append(path)
+
+        def done():
+            with self.lock:
+                self.open.remove(path)
+            self._done()
+
         try:
             body = self.app(environ, start_response)
         except BaseException:
-            self._done()
+            done()
             raise
-        return _ClosingBody(body, self._done)
+        return _ClosingBody(body, done)
 
-    def wait_idle(self, timeout=10.0):
+    def wait_idle(self, timeout=3.0):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             with self.lock:
                 if self.count <= 0:
                     return True
             time.sleep(0.05)
+        # Printed past pytest's capture so it shows up in the CI log.
+        with self.lock:
+            still = list(self.open)
+        sys.__stderr__.write(f"\n[browser tests] still in flight after {timeout:.0f}s: {still}\n")
+        sys.__stderr__.flush()
         return False
 
 
@@ -182,8 +197,8 @@ def page(request, browser, live_server):
     context.close()
     # Requests the page started can still be running on the server. Let them finish, or their
     # database locks collide with the next test's table cleanup (a deadlock that can cancel them).
-    if _IN_FLIGHT is not None:
-        _IN_FLIGHT.wait_idle()
+    if _IN_FLIGHT is not None and not _IN_FLIGHT.wait_idle():
+        sys.__stderr__.write(f"[browser tests]   (after {request.node.name})\n")
     if not failed:
         assert pg.js_errors == [], f"JavaScript errors in {browser.browser_type.name}: {pg.js_errors}"
 
