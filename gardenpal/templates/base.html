@@ -55,20 +55,20 @@
   {% endif %}
 
   <header class="brand-bar" {% if real_admin %}style="padding-top:16px"{% endif %}>
-    <div>
+    <div class="brand-left">
       <a href="{{ url_for('dashboard') if current_user else url_for('login') }}" class="brand-label" style="text-decoration:none;color:inherit">GardenPal</a>
+      {% if current_user and request.endpoint != 'feedback' %}
+      <a href="{{ url_for('feedback', **{'from': request.path}) }}" class="brand-feedback" id="header-feedback"
+         title="Beta: send feedback" aria-label="Beta: send feedback">
+        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        </svg>
+        Feedback
+      </a>
+      {% endif %}
     </div>
     {% if current_user %}
       <div class="brand-actions">
-      {% if request.endpoint != 'feedback' %}
-      <a href="{{ url_for('feedback', **{'from': request.path}) }}" class="brand-feedback" id="header-feedback"
-         title="Send feedback" aria-label="Send feedback">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-          <line x1="12" y1="7.5" x2="12" y2="11"/><line x1="12" y1="13.5" x2="12.01" y2="13.5"/>
-        </svg>
-      </a>
-      {% endif %}
       <a href="{{ url_for('tools') }}" class="brand-settings" title="Settings" aria-label="Settings">
         <span class="brand-settings-name">{{ current_user.username }}</span>
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">

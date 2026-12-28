@@ -45,12 +45,12 @@
       Ask your garden assistant
       <svg id="home-chat-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" style="margin-left:auto;transition:transform 0.2s;transform:rotate(180deg)"><path d="M6 9l6 6 6-6"/></svg>
     </button>
-    <div id="home-chat-examples" style="padding:0 20px 14px">
+    <div id="home-chat-examples" style="padding:0 20px 6px">
       <p style="font-size:0.72rem;font-weight:600;text-transform:uppercase;letter-spacing:0.07em;color:var(--muted);margin-bottom:5px">Try asking</p>
       <p id="home-chat-example-text" style="font-size:0.82rem;color:var(--fg);margin:0;transition:opacity 0.35s;font-style:italic;line-height:1.4;min-height:2.8em">"Add zucchini planted today in front yard zone, variety spineless beauty"</p>
     </div>
     <div id="home-chat-panel">
-      <div id="home-chat-messages" style="padding:4px 20px 10px;display:flex;flex-direction:column;gap:8px;max-height:380px;overflow-y:auto"></div>
+      <div id="home-chat-messages" class="home-chat-messages" style="padding:4px 20px 10px;display:flex;flex-direction:column;gap:8px;max-height:380px;overflow-y:auto"></div>
       <div id="home-chat-tip" hidden style="margin:0 20px 8px;padding:7px 8px 7px 11px;background:var(--bg);border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:var(--r-md);display:flex;align-items:flex-start;gap:8px">
         <div style="flex:1;min-width:0">
           <div style="font-size:0.65rem;font-weight:700;letter-spacing:0.07em;text-transform:uppercase;color:var(--accent)">About this tip</div>
@@ -59,7 +59,7 @@
         <button id="home-chat-tip-clear" type="button" aria-label="Don't ask about this tip"
                 style="flex-shrink:0;background:none;border:none;cursor:pointer;color:var(--muted);font-size:1.1rem;line-height:1;padding:2px 4px">&times;</button>
       </div>
-      <div style="display:flex;gap:8px;padding:10px 20px 18px;border-top:1px solid var(--border);align-items:flex-end">
+      <div style="display:flex;gap:8px;padding:10px 20px 18px;align-items:flex-end" id="home-chat-input-row">
         <textarea id="home-chat-input" rows="2" placeholder="Ask about your garden, add a note, change a zone…"
                   enterkeyhint="send"
                   style="flex:1;font-size:16px;padding:8px 12px;border:1px solid var(--border);border-radius:var(--r-md);background:var(--bg);color:var(--fg);font-family:inherit;resize:none;line-height:1.4;max-height:100px;overflow-y:auto"></textarea>

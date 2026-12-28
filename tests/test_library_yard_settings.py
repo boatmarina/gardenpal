@@ -185,3 +185,25 @@ class TestChatWithoutApiKey:
                            ("/api/garden-chat", {"message": "hi"})):
             resp = user_client.post(path, json=body)
             assert resp.status_code == 503 and resp.is_json, path
+
+
+class TestAdminTidy:
+    def _admin_page(self, user_client, db):
+        db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
+        return user_client.get("/tools").data.decode()
+
+    def test_removed_panels_are_gone(self, user_client, db):
+        page = self._admin_page(user_client, db)
+        for gone in ("Refresh fertilization suggestions", "fert-refresh-form", "Claude MCP access",
+                     "MCP tools", 'id="admin-privacy-requests"'):
+            assert gone not in page, gone
+        assert user_client.post("/admin/refresh-fertilization").status_code == 404
+
+    def test_whats_new_is_collapsed(self, user_client, db):
+        page = self._admin_page(user_client, db)
+        i = page.index('id="admin-whats-new"')
+        assert "<details>" in page[i:i + 200]
+
+    def test_ai_cost_says_which_period(self, user_client, db):
+        page = self._admin_page(user_client, db)
+        assert "in the last 30 days</strong> (a rolling window, not all time)" in page

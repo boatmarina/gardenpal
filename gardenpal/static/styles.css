@@ -1670,14 +1670,19 @@ button.tag-chip-close:hover { opacity: 1; }
   -webkit-tap-highlight-color: transparent;
 }
 .brand-actions { display:flex; align-items:center; gap:2px; min-width:0; }
-.brand-feedback { display:inline-flex; align-items:center; justify-content:center; min-width:44px; min-height:44px;
-  margin:-10px 0; position:relative; z-index:5; color:#6E5E50; -webkit-tap-highlight-color:transparent; flex-shrink:0; }
+.brand-left { display:flex; align-items:center; gap:10px; min-width:0; }
+.brand-feedback { display:inline-flex; align-items:center; gap:4px; position:relative; z-index:5; flex-shrink:0;
+  font-size:0.58rem; font-weight:700; letter-spacing:0.08em; text-transform:uppercase; text-decoration:none;
+  color:var(--accent); border:1.2px solid rgba(193,101,47,0.45); border-radius:999px; padding:3px 8px 3px 7px;
+  -webkit-tap-highlight-color:transparent; }
+/* 44pt tap target without making the pill look bigger */
+.brand-feedback::after { content:""; position:absolute; inset:-10px -6px; }
 .brand-feedback:active { opacity:0.6; }
 .brand-feedback svg { display:block; }
 .fb-kinds { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-.fb-kind { margin:0; cursor:pointer; }
+.fb-kind { margin:0; cursor:pointer; display:flex; }
 .fb-kind input { position:absolute; opacity:0; pointer-events:none; }
-.fb-kind span { display:block; text-align:center; padding:12px 8px; border:1.5px solid var(--border); border-radius:var(--r-md);
+.fb-kind span { flex:1; display:flex; align-items:center; justify-content:center; text-align:center; padding:12px 8px; border:1.5px solid var(--border); border-radius:var(--r-md);
   font-size:0.88rem; font-weight:600; color:var(--muted); background:var(--bg);
   text-transform:none; letter-spacing:normal; }
 .fb-kind input:checked + span { border-color:var(--accent); color:var(--accent); background:#FBEEE4; }
@@ -1688,3 +1693,6 @@ button.tag-chip-close:hover { opacity: 1; }
   font-size: 0.62rem; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 600;
   max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* No empty strip above the home assistant's input before the first message. */
+.home-chat-messages:empty { display: none !important; }

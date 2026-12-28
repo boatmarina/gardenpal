@@ -834,3 +834,57 @@ def test_error_page_report_link(logged_in, app, db, monkeypatch, outbox):
     r = db.one("SELECT * FROM feedback_reports")
     assert r["error_id"] and r["page"] == "/garden"
     assert "Error log entry: #" in outbox[0]["text"]
+
+
+def test_feedback_kind_buttons_are_the_same_height(logged_in):
+    page = logged_in
+    page.goto("/feedback")
+    bug = page.locator("label.fb-kind:has(#fb-kind-bug) span").bounding_box()
+    idea = page.locator("label.fb-kind:has(#fb-kind-idea) span").bounding_box()
+    assert abs(bug["height"] - idea["height"]) < 1 and abs(bug["y"] - idea["y"]) < 1
+    page.locator(".fb-kinds").screenshot(path="test-results/feedback-kinds.png")
+
+
+def test_admin_clear_reset_log(logged_in, db):
+    page = logged_in
+    uid = db.one("SELECT id FROM users WHERE username = 'tester'")["id"]
+    db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (uid,))
+    db.run("INSERT INTO activity_log (user_id, action, item_name, logged_at)"
+           " VALUES (?, 'password_reset_request', 'no email on account', '2026-12-27T10:00:00')", (uid,))
+    page.goto("/tools")
+    page.click("#tab-admin")
+    assert "Needs you" in page.inner_text("#admin-account-activity")
+    page.evaluate("window.confirm = () => true")
+    page.click("#clear-reset-log-btn")
+    page.wait_for_selector("text=Cleared 1 password reset entry.")
+    assert db.all("SELECT * FROM activity_log WHERE action LIKE 'password%'") == []
+    assert page.js_errors == []
+
+
+def test_home_assistant_has_no_gap_above_input(logged_in):
+    page = logged_in
+    page.goto("/")
+    page.wait_for_selector("#home-chat-input")
+    assert page.locator("#home-chat-messages").is_hidden()
+    examples = page.locator("#home-chat-example-text").bounding_box()
+    row = page.locator("#home-chat-input-row").bounding_box()
+    assert row["y"] - (examples["y"] + examples["height"]) <= 10
+    assert page.evaluate("getComputedStyle(document.getElementById('home-chat-input-row')).borderTopStyle") == "none"
+    page.screenshot(path="test-results/home-header.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
+    # Once there are messages the list shows again.
+    page.evaluate("document.getElementById('home-chat-messages').innerHTML = '<div>hi</div>'")
+    assert page.locator("#home-chat-messages").is_visible()
+
+
+def test_header_feedback_pill_sits_beside_the_wordmark(logged_in):
+    page = logged_in
+    page.goto("/garden")
+    brand = page.locator(".brand-label").bounding_box()
+    pill = page.locator("#header-feedback").bounding_box()
+    settings = page.locator(".brand-settings").bounding_box()
+    assert pill["x"] > brand["x"] + brand["width"] and pill["x"] + pill["width"] < settings["x"]
+    mid = lambda b: b["y"] + b["height"] / 2
+    assert abs(mid(pill) - mid(brand)) < 3
+    page.click("#header-feedback")
+    page.wait_for_selector("#feedback-form")
+    assert page.locator("#header-feedback").count() == 0

@@ -446,34 +446,6 @@
     </section>
     {% endif %}
 
-    {% if privacy_requests is defined %}
-    <section class="panel" style="margin-bottom:16px" id="admin-privacy-requests">
-      <h2 style="margin-bottom:4px">Privacy requests</h2>
-      <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
-        Sent from the privacy page.
-        {% if not admin_email_enabled %}Email alerts are off until SMTP_USER and SMTP_PASSWORD are set.{% endif %}
-      </p>
-      {% if privacy_requests %}
-      <div style="max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:6px">
-        {% for r in privacy_requests %}
-        {% set colour = '#B71C1C' if r.kind == 'delete' else ('#1565C0' if r.kind == 'export' else '#4A5E48') %}
-        <div style="padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            <span style="font-size:0.65rem;font-weight:700;color:#fff;background:{{ colour }};border-radius:999px;padding:1px 7px">{{ privacy_kinds.get(r.kind, r.kind) }}</span>
-            <span style="font-size:0.78rem;font-weight:600">{{ r.username or '(not signed in)' }}</span>
-            <span style="font-size:0.7rem;color:var(--muted);margin-left:auto">{{ r.created_at[:16].replace('T', ' ') }}</span>
-          </div>
-          {% if r.contact_email %}<div style="font-size:0.75rem;margin-top:3px"><a href="mailto:{{ r.contact_email }}" style="color:var(--green-mid)">{{ r.contact_email }}</a></div>{% endif %}
-          {% if r.message %}<div style="font-size:0.8rem;margin-top:4px;white-space:pre-wrap;word-break:break-word">{{ r.message }}</div>{% endif %}
-        </div>
-        {% endfor %}
-      </div>
-      {% else %}
-        <p style="font-size:0.83rem;color:var(--muted);text-align:center;padding:16px 0">No privacy requests yet.</p>
-      {% endif %}
-    </section>
-    {% endif %}
-
     {% if feedback_reports is defined %}
     <section class="panel" style="margin-bottom:16px" id="admin-feedback">
       <h2 style="margin-bottom:4px">Feedback</h2>
@@ -517,9 +489,15 @@
       <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
         "Needs you" means someone asked to reset a password but no email could be sent; reset it from their user page.
       </p>
-      <form method="post" action="{{ url_for('admin_test_email') }}" style="margin:0 0 12px">
-        <button type="submit" id="test-email-btn" class="button button-secondary" style="font-size:0.72rem;padding:6px 14px">Send test email</button>
-      </form>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:0 0 12px">
+        <form method="post" action="{{ url_for('admin_test_email') }}" style="margin:0">
+          <button type="submit" id="test-email-btn" class="button button-secondary" style="font-size:0.72rem;padding:6px 14px">Send test email</button>
+        </form>
+        <form method="post" action="{{ url_for('admin_clear_reset_log') }}" style="margin:0"
+              onsubmit="return confirm('Clear all password reset entries from this log?')">
+          <button type="submit" id="clear-reset-log-btn" class="button button-secondary" style="font-size:0.72rem;padding:6px 14px">Clear reset log</button>
+        </form>
+      </div>
       {% if account_activity %}
       <div style="max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
         {% for a in account_activity %}
@@ -552,18 +530,18 @@
     <section class="panel" style="margin-bottom:16px" id="admin-ai-cost">
       <h2 style="margin-bottom:4px">AI usage &amp; cost</h2>
       <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
-        Estimated Claude spend over the last {{ ai_cost.days if ai_cost else 30 }} days, from the tokens each call used
+        Estimated Claude spend <strong>in the last {{ ai_cost.days if ai_cost else 30 }} days</strong> (a rolling window, not all time), from the tokens each call used
         and list prices (<code>AI_PRICES_PER_MTOK</code> in <code>ai_usage.py</code>). Plant.id, Gemini and OCR are not included.
       </p>
       {% if ai_cost and ai_cost.total_calls %}
       <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px">
         <div style="padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
-          <div style="font-size:0.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Total</div>
+          <div style="font-size:0.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Last {{ ai_cost.days }} days</div>
           <div style="font-size:1rem;font-weight:700" data-stat="ai-total">{{ usd(ai_cost.total_cost) }}</div>
           <div style="font-size:0.7rem;color:var(--muted)">{{ ai_cost.total_calls }} {{ 'call' if ai_cost.total_calls == 1 else 'calls' }}</div>
         </div>
         <div style="padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
-          <div style="font-size:0.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Per user</div>
+          <div style="font-size:0.68rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.05em">Per user, last {{ ai_cost.days }} days</div>
           <div style="font-size:1rem;font-weight:700" data-stat="ai-per-user">{{ usd(ai_cost.cost_per_user) }}</div>
           <div style="font-size:0.7rem;color:var(--muted)">average of {{ ai_cost.user_count }} {{ 'user' if ai_cost.user_count == 1 else 'users' }} who used AI</div>
         </div>
@@ -742,9 +720,11 @@
     </section>
     {% endif %}
 
-    <section class="panel" style="margin-bottom:16px">
-      <h2 style="margin-bottom:12px">What's new</h2>
-      <div style="display:flex;flex-direction:column;gap:0">
+    <section class="panel" style="margin-bottom:16px" id="admin-whats-new">
+      <details>
+      <summary style="cursor:pointer;list-style-position:inside"><h2 style="display:inline;margin:0">What's new</h2>
+        <span class="muted" style="font-size:0.78rem;margin-left:6px">{{ changelog|length }} {{ 'entry' if changelog|length == 1 else 'entries' }}{% if changelog|selectattr('draft')|list %} · {{ changelog|selectattr('draft')|list|length }} draft{% endif %}</span></summary>
+      <div style="display:flex;flex-direction:column;gap:0;margin-top:8px">
         {% for entry in changelog %}
         <div style="padding:12px 0{% if not loop.first %};border-top:1px solid var(--border){% endif %}">
           <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
@@ -761,6 +741,7 @@
         </div>
         {% endfor %}
       </div>
+      </details>
     </section>
 
     <section class="panel" style="margin-bottom:16px" id="services-panel">
@@ -771,97 +752,6 @@
           <span class="spinner" style="display:inline-block;vertical-align:middle;margin-right:6px"></span>Checking services…
         </p>
       </div>
-    </section>
-
-    <section class="panel stack" style="margin-bottom:16px">
-      <h2 style="margin-bottom:4px">Claude MCP access</h2>
-      <p class="muted" style="font-size:0.85rem">
-        Generate a personal token, then add the MCP server to Claude Desktop so Claude can read and
-        update your garden tracker directly from any chat — no copy-pasting needed.
-      </p>
-
-      {% if user.api_token %}
-        <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px;margin-top:4px">
-          <p style="font-size:0.72rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--muted);margin-bottom:6px">Your token</p>
-          <code style="font-size:0.82rem;word-break:break-all;display:block">{{ user.api_token }}</code>
-        </div>
-
-        <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px">
-          <p style="font-size:0.72rem;letter-spacing:0.08em;text-transform:uppercase;color:var(--muted);margin-bottom:6px">Claude Desktop config</p>
-          <p style="font-size:0.78rem;color:var(--muted);margin-bottom:8px">
-            Add this to your <code>claude_desktop_config.json</code>
-            (find it via Claude Desktop → Settings → Developer):
-          </p>
-          <pre style="font-size:0.73rem;overflow-x:auto;white-space:pre-wrap;word-break:break-all;margin:0;line-height:1.5">{
-  "mcpServers": {
-    "gardenpal": {
-      "command": "python",
-      "args": ["/path/to/gardenpal/mcp/server.py"],
-      "env": {
-        "GARDENPAL_API_URL": "{{ request.host_url.rstrip('/') }}",
-        "GARDENPAL_API_TOKEN": "{{ user.api_token }}"
-      }
-    }
-  }
-}</pre>
-          <p style="font-size:0.75rem;color:var(--muted);margin-top:8px">
-            Replace <code>/path/to/gardenpal</code> with where you cloned the repo.
-            Install deps once: <code>pip install httpx "mcp[cli]"</code> then restart Claude Desktop.
-            Once connected, just tell Claude: <em>"Add zucchini to my garden tracker, planted today in raised bed 1."</em>
-          </p>
-        </div>
-
-        <div style="display:flex;gap:10px;flex-wrap:wrap">
-          <form method="post" action="{{ url_for('generate_api_token') }}">
-            <button type="submit" class="button button-secondary" style="font-size:0.82rem">Regenerate token</button>
-          </form>
-          <form method="post" action="{{ url_for('revoke_api_token') }}"
-                onsubmit="return confirm('Revoke your token? Claude will no longer be able to update your garden.')">
-            <button type="submit" style="background:none;border:none;color:var(--muted);font-size:0.82rem;cursor:pointer;font-family:inherit;padding:8px 0">Revoke</button>
-          </form>
-        </div>
-      {% else %}
-        <form method="post" action="{{ url_for('generate_api_token') }}" style="margin-top:4px">
-          <button type="submit">Generate API token</button>
-        </form>
-      {% endif %}
-    </section>
-
-    <section class="panel">
-      <h2 style="margin-bottom:8px">MCP tools</h2>
-      <p class="muted" style="font-size:0.83rem;margin-bottom:12px">
-        The MCP server exposes these tools to Claude. You can also call the REST API directly
-        with <code>Authorization: Bearer &lt;token&gt;</code>.
-      </p>
-      <div style="display:flex;flex-direction:column;gap:10px">
-        <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px">
-          <p style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--green-mid);margin-bottom:4px">list_garden_entries</p>
-          <code style="font-size:0.78rem;color:var(--muted)">Returns all your garden entries — no arguments needed</code>
-        </div>
-        <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px">
-          <p style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--green-mid);margin-bottom:4px">add_garden_entry</p>
-          <code style="font-size:0.78rem;color:var(--muted);display:block">plant_name, variety?, location_type?, location_name?, planted_date?, notes?</code>
-        </div>
-        <div style="background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md);padding:12px 14px">
-          <p style="font-size:0.72rem;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:var(--green-mid);margin-bottom:4px">update_garden_entry</p>
-          <code style="font-size:0.78rem;color:var(--muted)">entry_id (required) + any fields to update</code>
-        </div>
-      </div>
-    </section>
-
-    <section class="panel" style="margin-bottom:16px">
-      <h2 style="margin-bottom:4px">Refresh fertilization suggestions</h2>
-      <p style="font-size:0.85rem;color:var(--muted);margin-bottom:10px">
-        Queues a fresh Claude call for every fertilization-tracked plant belonging to the listed users.
-        The background poller picks them up automatically on the next page load.
-      </p>
-      <form id="fert-refresh-form">
-        <textarea id="fert-refresh-names" placeholder="demo, boatmarina, pitad" rows="2"
-          style="width:100%;box-sizing:border-box;font-size:0.9rem;padding:8px 10px;border:1px solid var(--border);border-radius:var(--r-sm);background:var(--bg);color:var(--text);resize:vertical;margin-bottom:8px"></textarea>
-        <button type="submit" class="btn-primary" style="font-size:0.85rem;padding:6px 14px">Queue refresh</button>
-        <span id="fert-refresh-status" style="margin-left:10px;font-size:0.82rem;color:var(--muted)"></span>
-      </form>
-      <div id="fert-refresh-results" style="margin-top:10px;font-size:0.82rem;display:none"></div>
     </section>
 
   </div><!-- /panel-admin -->
@@ -1165,43 +1055,5 @@ function gpDownloadCsv(url, filename, btn) {
   });
 })();
 
-// ── Fertilization refresh form ──
-(function () {
-  var form = document.getElementById('fert-refresh-form');
-  if (!form) return;
-  form.addEventListener('submit', function (e) {
-    e.preventDefault();
-    var names = document.getElementById('fert-refresh-names').value.trim();
-    if (!names) return;
-    var status = document.getElementById('fert-refresh-status');
-    var results = document.getElementById('fert-refresh-results');
-    status.textContent = 'Queuing…';
-    results.style.display = 'none';
-    var fd = new FormData();
-    fd.append('usernames', names);
-    fetch('/admin/refresh-fertilization', { method: 'POST', body: fd })
-      .then(function (r) { return r.json(); })
-      .then(function (data) {
-        status.textContent = '';
-        var rows = (data.results || []);
-        var html = '<table style="border-collapse:collapse;width:100%"><thead><tr>'
-          + '<th style="text-align:left;padding:4px 8px;border-bottom:1px solid var(--border)">Username</th>'
-          + '<th style="text-align:right;padding:4px 8px;border-bottom:1px solid var(--border)">Garden entries</th>'
-          + '<th style="text-align:right;padding:4px 8px;border-bottom:1px solid var(--border)">Library plants</th>'
-          + '</tr></thead><tbody>';
-        rows.forEach(function (r) {
-          html += '<tr>'
-            + '<td style="padding:4px 8px">' + r.username + (r.found ? '' : ' <span style="color:#b04040">(not found)</span>') + '</td>'
-            + '<td style="text-align:right;padding:4px 8px">' + (r.found ? r.garden_entries : '—') + '</td>'
-            + '<td style="text-align:right;padding:4px 8px">' + (r.found ? r.plants : '—') + '</td>'
-            + '</tr>';
-        });
-        html += '</tbody></table>';
-        results.innerHTML = html;
-        results.style.display = '';
-      })
-      .catch(function () { status.textContent = 'Error — check console.'; });
-  });
-})();
 </script>
 {% endblock %}

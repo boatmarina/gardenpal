@@ -789,6 +789,20 @@ self.addEventListener('fetch', function(e) {
                 return redirect(url_for("login"))
         return render_template("reset_password.html", invalid=False, username=reset["username"])
 
+    @app.route("/admin/clear-reset-log", methods=["POST"])
+    @login_required
+    def admin_clear_reset_log():
+        if not g.user.get("is_admin"):
+            return redirect(url_for("tools"))
+        db = get_db()
+        removed = len(db.execute(
+            "DELETE FROM activity_log WHERE action IN"
+            " ('password_reset_request', 'password_reset_email', 'password_reset_done') RETURNING id"
+        ).fetchall())
+        db.commit()
+        flash(f"Cleared {removed} password reset {'entry' if removed == 1 else 'entries'}.")
+        return redirect(url_for("tools") + "#admin-account-activity")
+
     @app.route("/admin/test-email", methods=["POST"])
     @login_required
     def admin_test_email():
@@ -3804,10 +3818,6 @@ self.addEventListener('fetch', function(e) {
                 "SELECT id, username, contact_email, kind, message, page, device, screenshot_path, error_id,"
                 " created_at, emailed FROM feedback_reports ORDER BY id DESC LIMIT 100"
             ).fetchall()
-            privacy_requests = db.execute(
-                "SELECT id, username, contact_email, kind, message, created_at, emailed"
-                " FROM privacy_requests ORDER BY id DESC LIMIT 100"
-            ).fetchall()
             account_activity = db.execute(
                 "SELECT al.action, al.item_name, al.logged_at, u.username"
                 " FROM activity_log al JOIN users u ON u.id = al.user_id"
@@ -3832,7 +3842,6 @@ self.addEventListener('fetch', function(e) {
             tips_timing_summary = None
             tip_questions = []
             ai_cost = None
-            privacy_requests = []
             account_activity = []
             feedback_reports = []
         uid = g.user["id"]
@@ -3857,7 +3866,6 @@ self.addEventListener('fetch', function(e) {
                                tips_timing_summary=tips_timing_summary,
                                tip_questions=tip_questions,
                                ai_cost=ai_cost,
-                               privacy_requests=privacy_requests,
                                feedback_reports=feedback_reports,
                                feedback_kinds=_FEEDBACK_KINDS,
                                account_activity=account_activity,
@@ -3947,53 +3955,6 @@ self.addEventListener('fetch', function(e) {
         db.commit()
         flash(f"Password reset for {target['username']}.")
         return redirect(url_for("tools"))
-
-    @app.route("/admin/refresh-fertilization", methods=["POST"])
-    @login_required
-    def admin_refresh_fertilization():
-        if not g.user.get("is_admin"):
-            return jsonify(error="Forbidden"), 403
-        raw = request.form.get("usernames", "")
-        usernames = [u.strip() for u in raw.replace(",", "\n").splitlines() if u.strip()]
-        if not usernames:
-            return jsonify(error="No usernames provided"), 400
-        db = get_db()
-        results = []
-        for username in usernames:
-            row = db.execute(
-                "SELECT id FROM users WHERE lower(username) = lower(?)", (username,)
-            ).fetchone()
-            if row is None:
-                results.append({"username": username, "found": False})
-                continue
-            uid = row["id"]
-            ge = db.execute(
-                "SELECT COUNT(*) AS n FROM garden_entries"
-                " WHERE user_id = ? AND (never_fertilize IS NULL OR never_fertilize = 0)"
-                " AND (next_fertilization_not_needed IS NULL OR next_fertilization_not_needed = 0)",
-                (uid,),
-            ).fetchone()["n"]
-            db.execute(
-                "UPDATE garden_entries SET next_fertilization_generated_at = NULL"
-                " WHERE user_id = ? AND (never_fertilize IS NULL OR never_fertilize = 0)"
-                " AND (next_fertilization_not_needed IS NULL OR next_fertilization_not_needed = 0)",
-                (uid,),
-            )
-            pl = db.execute(
-                "SELECT COUNT(*) AS n FROM plants"
-                " WHERE user_id = ? AND (never_fertilize IS NULL OR never_fertilize = 0)"
-                " AND (next_fertilization_not_needed IS NULL OR next_fertilization_not_needed = 0)",
-                (uid,),
-            ).fetchone()["n"]
-            db.execute(
-                "UPDATE plants SET next_fertilization_generated_at = NULL"
-                " WHERE user_id = ? AND (never_fertilize IS NULL OR never_fertilize = 0)"
-                " AND (next_fertilization_not_needed IS NULL OR next_fertilization_not_needed = 0)",
-                (uid,),
-            )
-            results.append({"username": username, "found": True, "garden_entries": ge, "plants": pl})
-        db.commit()
-        return jsonify(results=results)
 
     @app.route("/export/library.csv")
     @login_required

@@ -299,16 +299,17 @@ class TestPrivacyPage:
         assert resp.status_code == 429
         assert len(db.all("SELECT * FROM privacy_requests")) == 5
 
-    def test_admin_sees_requests_and_others_do_not(self, app, user_client, db):
+    def test_requests_are_not_shown_in_the_app(self, app, user_client, db):
         other = app.test_client()
         signup(other, "neighbour")
         other.post("/privacy", data={"kind": "delete", "message": "Please remove everything"})
         assert b"Please remove everything" not in other.get("/tools").data
         assert b"Please remove everything" not in user_client.get("/tools").data
+        # The admin gets these by email, so the admin tab no longer lists them; they are still stored.
         db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
         page = user_client.get("/tools").data.decode()
-        assert 'id="admin-privacy-requests"' in page
-        assert "Please remove everything" in page and "neighbour" in page
+        assert 'id="admin-privacy-requests"' not in page and "Please remove everything" not in page
+        assert db.one("SELECT message FROM privacy_requests")["message"] == "Please remove everything"
 
 
 class TestLocationCheck:
@@ -497,3 +498,24 @@ class TestAdminTestEmail:
     def test_not_for_other_users(self, user_client, outbox):
         user_client.post("/admin/test-email")
         assert outbox == []
+
+
+class TestClearResetLog:
+    def _seed(self, db, uid):
+        for action in ("password_reset_request", "password_reset_email", "password_reset_done", "location_confirmed"):
+            db.run("INSERT INTO activity_log (user_id, action, item_name, logged_at) VALUES (?, ?, 'x', '2026-12-27T10:00:00')",
+                   (uid, action))
+
+    def test_admin_clears_only_reset_entries(self, user_client, db):
+        uid = user_client.user["id"]
+        db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (uid,))
+        self._seed(db, uid)
+        page = user_client.post("/admin/clear-reset-log", follow_redirects=True).data.decode()
+        assert "Cleared 3 password reset entries." in page
+        left = [r["action"] for r in db.all("SELECT action FROM activity_log WHERE item_name = 'x'")]
+        assert left == ["location_confirmed"]
+
+    def test_other_users_cannot_clear(self, user_client, db):
+        self._seed(db, user_client.user["id"])
+        user_client.post("/admin/clear-reset-log")
+        assert len(db.all("SELECT * FROM activity_log WHERE item_name = 'x'")) == 4
