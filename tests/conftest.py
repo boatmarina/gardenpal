@@ -118,6 +118,15 @@ def _block_network(monkeypatch):
         raise requests.ConnectionError("network disabled in tests")
     monkeypatch.setattr(requests.sessions.Session, "request", _blocked)
 
+    # The weather code uses urllib directly. In CI it reached the real internet (8-20s
+    # timeouts), keeping browser-test requests open after each test ended.
+    import urllib.error
+    import urllib.request
+
+    def _blocked_urlopen(*args, **kwargs):
+        raise urllib.error.URLError("network disabled in tests")
+    monkeypatch.setattr(urllib.request, "urlopen", _blocked_urlopen)
+
 
 @pytest.fixture
 def db():

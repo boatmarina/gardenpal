@@ -88,3 +88,12 @@ def test_first_request_after_deploy_can_be_a_static_file(app, user_client, db, p
     finally:
         db.run("ALTER TABLE users ADD COLUMN IF NOT EXISTS location_confirmed INTEGER NOT NULL DEFAULT 0")
         app.config["_DB_READY"] = True
+
+
+def test_urllib_is_blocked_in_tests_too():
+    """The weather code uses urllib, not requests; in CI it reached the real internet and
+    kept browser-test requests open for seconds after each test."""
+    import urllib.error
+    import urllib.request
+    with pytest.raises(urllib.error.URLError, match="network disabled in tests"):
+        urllib.request.urlopen("https://geocoding-api.open-meteo.com/v1/search?name=Leeds", timeout=8)

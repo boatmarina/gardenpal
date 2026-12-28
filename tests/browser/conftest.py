@@ -7,7 +7,6 @@ Any uncaught JS error or unexpected alert() fails the test. Screenshots of
 failures are written to test-results/.
 """
 
-import sys
 import threading
 import time
 from pathlib import Path
@@ -68,11 +67,8 @@ class _InFlight:
                 if self.count <= 0:
                     return True
             time.sleep(0.05)
-        # Printed past pytest's capture so it shows up in the CI log.
         with self.lock:
-            still = list(self.open)
-        sys.__stderr__.write(f"\n[browser tests] still in flight after {timeout:.0f}s: {still}\n")
-        sys.__stderr__.flush()
+            self.leftover = list(self.open)
         return False
 
 
@@ -95,6 +91,15 @@ class _ClosingBody:
 
 
 _IN_FLIGHT = None
+_LINGERING = []
+
+
+def pytest_terminal_summary(terminalreporter):
+    """List requests that were still running when a browser test ended (shown in the CI log)."""
+    if _LINGERING:
+        terminalreporter.section("requests still in flight after browser tests")
+        for line in _LINGERING:
+            terminalreporter.write_line(line)
 
 
 @pytest.fixture(scope="session")
@@ -198,7 +203,7 @@ def page(request, browser, live_server):
     # Requests the page started can still be running on the server. Let them finish, or their
     # database locks collide with the next test's table cleanup (a deadlock that can cancel them).
     if _IN_FLIGHT is not None and not _IN_FLIGHT.wait_idle():
-        sys.__stderr__.write(f"[browser tests]   (after {request.node.name})\n")
+        _LINGERING.append(f"{request.node.name}: {_IN_FLIGHT.leftover}")
     if not failed:
         assert pg.js_errors == [], f"JavaScript errors in {browser.browser_type.name}: {pg.js_errors}"
 
