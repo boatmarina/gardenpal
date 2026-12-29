@@ -183,3 +183,64 @@ class TestNewYearPrompt:
         db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
         page = user_client.get("/tools").data.decode()
         assert "new-year pop-up" in page and "2026 (from new-year pop-up)" in page
+
+
+class TestPretendDate:
+    """Admins can see the app as it will be on another day (Settings → Pretend date)."""
+
+    def _admin(self, user_client, db):
+        db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
+        add_edible(db, user_client.user["id"], "Brandywine tomato", "2026-05-10")
+        return user_client
+
+    def test_admin_sees_the_new_year_with_a_banner(self, user_client, db):
+        c = self._admin(user_client, db)
+        c.post("/admin/pretend-date", data={"pretend_date": "2027-01-02"})
+        page = c.get("/").data.decode()
+        assert 'id="pretend-banner"' in page and "2027" in page
+        assert "Your 2026 garden diary is ready" in page
+        assert 'id="season-year"' in c.get("/garden").data.decode()
+        assert db.one("SELECT 1 AS x FROM activity_log WHERE action = 'admin_pretend_date'")
+
+    def test_turning_it_off_goes_back_to_today_and_resets_the_popup(self, user_client, db):
+        c = self._admin(user_client, db)
+        c.post("/admin/pretend-date", data={"pretend_date": "2027-01-02"})
+        c.get("/")
+        resp = c.post("/admin/pretend-date", data={"action": "off", "from": "/garden"})
+        assert resp.headers["Location"].endswith("/garden")
+        row = db.one("SELECT pretend_date, diary_prompt FROM users WHERE id = ?", (c.user["id"],))
+        assert row == {"pretend_date": None, "diary_prompt": None}
+        page = on(c, "2026-12-29").get("/").data.decode()
+        assert 'id="pretend-banner"' not in page and 'id="diary-prompt"' not in page
+
+    def test_bad_dates_are_rejected(self, user_client, db):
+        c = self._admin(user_client, db)
+        for bad in ("", "tomorrow", "2027-02-30", "1999-01-01"):
+            c.post("/admin/pretend-date", data={"pretend_date": bad})
+            assert db.one("SELECT pretend_date FROM users WHERE id = ?", (c.user["id"],))["pretend_date"] is None, bad
+
+    def test_off_redirect_stays_on_the_site(self, user_client, db):
+        c = self._admin(user_client, db)
+        resp = c.post("/admin/pretend-date", data={"action": "off", "from": "//evil.example/x"})
+        assert "evil.example" not in resp.headers["Location"]
+
+    def test_non_admins_cannot_use_it(self, user_client, db):
+        add_edible(db, user_client.user["id"], "Brandywine tomato", "2026-05-10")
+        user_client.post("/admin/pretend-date", data={"pretend_date": "2027-01-02"})
+        assert db.one("SELECT pretend_date FROM users WHERE id = ?", (user_client.user["id"],))["pretend_date"] is None
+        assert b'id="admin-pretend-date"' not in user_client.get("/tools").data
+
+    def test_a_stored_date_is_ignored_for_non_admins(self, user_client, db):
+        add_edible(db, user_client.user["id"], "Brandywine tomato", "2026-05-10")
+        db.run("UPDATE users SET pretend_date = '2027-01-02' WHERE id = ?", (user_client.user["id"],))
+        page = on(user_client, "2026-12-29").get("/").data.decode()
+        assert 'id="pretend-banner"' not in page and 'id="diary-prompt"' not in page
+
+    def test_other_users_keep_the_real_date(self, app, user_client, db):
+        c = self._admin(user_client, db)
+        c.post("/admin/pretend-date", data={"pretend_date": "2027-01-02"})
+        other = on(app.test_client(), "2026-12-29")
+        signup(other, "neighbour")
+        add_edible(db, db.one("SELECT id FROM users WHERE username = 'neighbour'")["id"], "Kale", "2026-05-10")
+        page = other.get("/").data.decode()
+        assert 'id="pretend-banner"' not in page and 'id="diary-prompt"' not in page

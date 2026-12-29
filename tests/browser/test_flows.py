@@ -1091,3 +1091,29 @@ def test_edibles_season_selector_and_bed_history(logged_in, db):
     history.evaluate("el => el.scrollIntoView({block: 'center'})")
     page.screenshot(path="test-results/bed-history.png")
     assert page.js_errors == []
+
+
+def test_admin_pretend_date_shows_the_new_season(logged_in, db):
+    page = logged_in
+    db.run("UPDATE users SET is_admin = 1 WHERE username = 'tester'")
+    page.api.post("/garden/new", data={"plant_name": "Zucchini", "planted_date": "2026-06-01"})
+    page.goto("/tools")
+    page.click("#tab-admin")
+    page.fill("#pretend-date-input", "2027-01-02")
+    page.click("#pretend-date-save")
+    page.wait_for_selector("#pretend-banner")
+    assert "Jan 2, 2027" in page.inner_text("#pretend-banner")
+
+    page.goto("/")
+    assert page.locator("#diary-prompt").is_visible()
+    page.screenshot(path="test-results/pretend-date-home.png")
+    page.click("#diary-prompt-later")
+    page.goto("/garden")
+    assert page.locator("#season-year").input_value() == "2027"
+    page.screenshot(path="test-results/pretend-date-edibles.png", clip={"x": 0, "y": 0, "width": 390, "height": 420})
+
+    page.click("#pretend-off")
+    page.wait_for_selector("text=Back to today's date.")
+    assert page.locator("#pretend-banner").count() == 0
+    assert "/garden" in page.url and page.locator("#season-year").count() == 0
+    assert page.js_errors == []

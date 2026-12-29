@@ -279,6 +279,26 @@
   {% if current_user and current_user['is_admin'] %}
   <div id="panel-admin" hidden>
 
+    <section class="panel" id="admin-pretend-date" style="margin-bottom:16px">
+      <h2 style="margin-bottom:4px">Pretend date</h2>
+      <p class="muted" style="font-size:0.83rem;margin-bottom:12px">
+        See the app as it will be on another day, for your account only. Try 2 January 2027 to see the
+        new-year diary pop-up, the Edibles season picker and bed history. Anything you add or change while
+        it's on uses this date, so turn it off when you're done.
+      </p>
+      <form method="post" action="{{ url_for('admin_pretend_date') }}" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+        <input type="date" id="pretend-date-input" name="pretend_date" value="{{ pretend_date or '2027-01-02' }}"
+               style="flex:1;min-width:150px;font-size:16px">
+        <button type="submit" class="button" id="pretend-date-save" style="font-size:0.82rem;padding:8px 14px">{{ 'Change' if pretend_date else 'Pretend' }}</button>
+      </form>
+      {% if pretend_date %}
+      <form method="post" action="{{ url_for('admin_pretend_date') }}" style="margin-top:8px">
+        <input type="hidden" name="action" value="off">
+        <button type="submit" class="button button-secondary" id="pretend-date-off" style="font-size:0.82rem;padding:8px 14px">Back to today</button>
+      </form>
+      {% endif %}
+    </section>
+
     <section class="panel" style="margin-bottom:16px">
       <h2 style="margin-bottom:4px">Users</h2>
       <p class="muted" style="font-size:0.83rem;margin-bottom:14px">Click a user to view their activity and manage their account.</p>

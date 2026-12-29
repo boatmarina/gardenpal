@@ -549,10 +549,10 @@ self.addEventListener('fetch', function(e) {
             return
         if user_id is not None:
             db = get_db()
-            real_user = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, location_confirmed, email, whats_new_seen, fertilization_tracking FROM users WHERE id = ?", (user_id,)).fetchone()
+            real_user = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, location_confirmed, email, whats_new_seen, fertilization_tracking, pretend_date FROM users WHERE id = ?", (user_id,)).fetchone()
             impersonating_id = session.get("impersonating_id")
             if impersonating_id and real_user and real_user["is_admin"]:
-                impersonated = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, location_confirmed, email, whats_new_seen, fertilization_tracking FROM users WHERE id = ?", (impersonating_id,)).fetchone()
+                impersonated = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, location_confirmed, email, whats_new_seen, fertilization_tracking, pretend_date FROM users WHERE id = ?", (impersonating_id,)).fetchone()
                 if impersonated:
                     g.real_admin = real_user
                     g.user = impersonated
@@ -567,7 +567,7 @@ self.addEventListener('fetch', function(e) {
                     if detected:
                         db.execute("UPDATE users SET location = ? WHERE id = ?", (detected, g.user["id"]))
                         db.commit()
-                        g.user = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, location_confirmed, email, whats_new_seen, fertilization_tracking FROM users WHERE id = ?", (g.user["id"],)).fetchone()
+                        g.user = db.execute("SELECT id, username, api_token, is_admin, photo_id_provider, location, location_confirmed, email, whats_new_seen, fertilization_tracking, pretend_date FROM users WHERE id = ?", (g.user["id"],)).fetchone()
 
         # Compute What's New entries now (before render) and immediately mark seen in DB.
         # This prevents the dialog re-appearing on refresh when the client-side dismiss fetch fails.
@@ -598,6 +598,7 @@ self.addEventListener('fetch', function(e) {
             "show_whats_new": bool(whats_new_entries),
             "whats_new_entries": whats_new_entries,
             "real_admin": real_admin,
+            "pretend_date": _pretend_date(),
         }
 
     @app.route("/auth/signup", methods=["GET", "POST"])
@@ -814,6 +815,36 @@ self.addEventListener('fetch', function(e) {
         db.commit()
         flash(f"Cleared {removed} password reset {'entry' if removed == 1 else 'entries'}.")
         return redirect(url_for("tools") + "#admin-account-activity")
+
+    @app.route("/admin/pretend-date", methods=["POST"])
+    @login_required
+    def admin_pretend_date():
+        """Let an admin see the app as it will be on another day. Affects only their own requests."""
+        me = g.get("real_admin") or g.user
+        if not me.get("is_admin"):
+            return redirect(url_for("tools"))
+        db = get_db()
+        back = _safe_from(request.form.get("from")) or (url_for("tools") + "#admin-pretend-date")
+        if request.form.get("action") == "off":
+            # Start the new-year pop-up afresh, so testing doesn't use up the real one.
+            db.execute("UPDATE users SET pretend_date = NULL, diary_prompt = NULL WHERE id = ?", (me["id"],))
+            db.commit()
+            flash("Back to today's date.")
+            return redirect(back)
+        value = (request.form.get("pretend_date") or "").strip()
+        try:
+            day = date.fromisoformat(value)
+        except ValueError:
+            flash("Pick a date to pretend it is.")
+            return redirect(url_for("tools") + "#admin-pretend-date")
+        if not (2020 <= day.year <= 2100):
+            flash("Pick a date between 2020 and 2100.")
+            return redirect(url_for("tools") + "#admin-pretend-date")
+        db.execute("UPDATE users SET pretend_date = ?, diary_prompt = NULL WHERE id = ?", (day.isoformat(), me["id"]))
+        _log_activity(db, me["id"], "admin_pretend_date", day.isoformat())
+        db.commit()
+        flash(f"Pretending it's {day.strftime('%-d %B %Y')}. Open Home to see the app as it will be then.")
+        return redirect(url_for("tools") + "#admin-pretend-date")
 
     @app.route("/admin/test-email", methods=["POST"])
     @login_required
@@ -9184,6 +9215,7 @@ def init_db():
         ("users",           "garden_tips",                     "TEXT"),
         ("users",           "garden_tips_generated_at",        "TEXT"),
         ("users",           "diary_prompt",                    "TEXT"),
+        ("users",           "pretend_date",                    "TEXT"),
         ("plants",          "user_id",                         "INTEGER"),
         ("plants",          "scientific_name",                 "TEXT"),
         ("plants",          "lookup_query",                    "TEXT"),
@@ -10096,8 +10128,25 @@ _DATE_HINT_RE = _re.compile(
 _ISO_DATE_RE = _re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 
+def _pretend_date():
+    """An admin's test date (Settings → Pretend date), or None. Only the admin's own requests use it."""
+    try:
+        me = g.get("real_admin") or g.get("user")
+        if me and me.get("is_admin"):
+            d = (me.get("pretend_date") or "").strip()
+            if _ISO_DATE_RE.match(d):
+                return d
+    except (RuntimeError, KeyError):
+        pass
+    return None
+
+
 def _local_today() -> str:
-    """Return the user's local date as YYYY-MM-DD from the browser cookie, falling back to UTC."""
+    """Return the user's local date as YYYY-MM-DD from the browser cookie, falling back to UTC.
+    An admin testing with a pretend date gets that date instead."""
+    pretend = _pretend_date()
+    if pretend:
+        return pretend
     try:
         local_date = request.cookies.get('gp_local_date', '').strip()
         if local_date and _ISO_DATE_RE.match(local_date):
