@@ -431,3 +431,94 @@ class TestAskAboutTip:
         signup(other, "neighbour")
         page = other.get("/tools").data.decode()
         assert "Questions about tips" not in page and "Mulch the garlic" not in page
+
+
+# ── Seasons in AI context ────────────────────────────────────────────────────
+
+class TestAIContextBySeason:
+    """The assistants and tips get this season in full and earlier seasons as a summary."""
+
+    def _two_seasons(self, user_client, db):
+        from tests.test_diary import add_edible, on
+        uid = user_client.user["id"]
+        zucchini = add_edible(db, uid, "Zucchini", "2026-06-01",
+                              [("2026-07-04", "Fed with fish emulsion"), ("2026-09-20", "Pulled - powdery mildew, great harvest")])
+        db.run("UPDATE garden_entries SET done_for_season = 1, variety = 'Black Beauty', location_name = 'Bed A'"
+               " WHERE id = ?", (zucchini,))
+        beans = add_edible(db, uid, "Bush beans", "2025-05-10", [("2025-08-01", "Beans done")])
+        db.run("UPDATE garden_entries SET done_for_season = 1 WHERE id = ?", (beans,))
+        add_edible(db, uid, "Garlic", "2026-10-20", [("2026-11-01", "Mulched with straw")])   # still growing
+        add_edible(db, uid, "Snap pea", "2027-03-01", [("2027-03-20", "Sprouted")])
+        on(user_client, "2027-04-05")
+        return zucchini
+
+    @pytest.mark.parametrize("path", ["/api/garden-chat", "/api/home-chat"])
+    def test_chat_gets_this_season_in_full_and_a_summary_of_before(self, user_client, db, fake_ai, path):
+        self._two_seasons(user_client, db)
+        user_client.post(path, json={"message": "what should I plant?"})
+        system = fake_ai.calls[0]["system"]
+        now, before = system.split("EARLIER SEASONS" if "home" in path else "Earlier seasons", 1)
+        assert "Snap pea" in now and "Sprouted" in now
+        assert "Garlic" in now and "Mulched with straw" in now          # overwintering, still growing
+        assert "Zucchini" not in now and "Bush beans" not in now
+        # The summary: what grew where, with only the last note, newest season first.
+        assert "Zucchini (Black Beauty) in Bed A, planted 2026-06-01" in before
+        assert "Pulled - powdery mildew, great harvest" in before
+        assert "fish emulsion" not in before
+        assert before.index("2026:") < before.index("2025:") < before.index("Bush beans")
+        assert any(t["name"] == "look_up_past_season" for t in fake_ai.calls[0]["tools"])
+
+    @pytest.mark.parametrize("path", ["/api/garden-chat", "/api/home-chat"])
+    def test_look_up_past_season_returns_the_full_record(self, user_client, db, fake_ai, path):
+        zucchini = self._two_seasons(user_client, db)
+        fake_ai.script += [
+            reply("", tool_call("look_up_past_season", year=2026, plant_name="zucc"), stop="tool_use"),
+            reply("You fed it fish emulsion on July 4."),
+        ]
+        data = user_client.post(path, json={"message": "what did I feed the zucchini last year?"}).get_json()
+        assert data["reply"] == "You fed it fish emulsion on July 4." and data["changed"] is False
+        result = tool_results(fake_ai.calls[1])[0]
+        assert "fish emulsion" in result and "powdery mildew" in result
+        assert f"'id': {zucchini}," in result.replace('"', "'")
+        assert "Garlic" not in result and "Bush beans" not in result
+
+    def test_look_up_a_whole_season_and_bad_input(self, user_client, db, fake_ai):
+        self._two_seasons(user_client, db)
+        fake_ai.script += [
+            reply("", tool_call("look_up_past_season", year=2025), stop="tool_use"),
+            reply("", tool_call("look_up_past_season", year="last year"), stop="tool_use"),
+            reply("", tool_call("look_up_past_season", year=2019), stop="tool_use"),
+            reply("Done."),
+        ]
+        user_client.post("/api/garden-chat", json={"message": "what did I grow before?"})
+        r2025, bad, r2019 = (tool_results(fake_ai.calls[i])[0] for i in (1, 2, 3))
+        assert "Bush beans" in r2025 and "Zucchini" not in r2025
+        assert "error" in bad
+        assert "Nothing recorded" in r2019
+
+    def test_look_up_never_shows_another_users_garden(self, app, user_client, db, fake_ai):
+        self._two_seasons(user_client, db)
+        from tests.test_diary import on
+        other = on(app.test_client(), "2027-04-05")
+        signup(other, "neighbour")
+        fake_ai.script += [reply("", tool_call("look_up_past_season", year=2026), stop="tool_use"), reply("Done.")]
+        other.post("/api/home-chat", json={"message": "what did I grow last year?"})
+        assert "Zucchini" not in fake_ai.calls[0]["system"]
+        assert "Nothing recorded" in tool_results(fake_ai.calls[1])[0]
+
+    def test_with_nothing_from_earlier_the_context_is_unchanged(self, user_client, db, fake_ai):
+        make_entry(user_client, db, "Kale")
+        user_client.post("/api/garden-chat", json={"message": "hi"})
+        system = fake_ai.calls[0]["system"]
+        assert "Kale" in system and "summary only" not in system
+
+    def test_tips_focus_on_this_season_with_last_season_for_rotation(self, user_client, db, fake_ai):
+        self._two_seasons(user_client, db)
+        fake_ai.stream_chunks = list(TIP_LINES)
+        user_client.get("/api/garden-tips?stream=1").get_data()
+        prompt = fake_ai.stream_calls[0]["messages"][0]["content"]
+        growing, last = prompt.split("Last season they grew", 1)
+        assert "Snap pea" in growing and "Garlic" in growing and "Zucchini" not in growing
+        assert "Zucchini (Black Beauty) in Bed A" in last
+        assert "Bush beans" not in prompt            # two seasons ago
+        assert "ID " not in last and "powdery" not in last

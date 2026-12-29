@@ -4199,6 +4199,122 @@ self.addEventListener('fetch', function(e) {
                 before.setdefault(max(_entry_years(e, note_years)), []).append(e)
         return current, sorted(before.items(), reverse=True)
 
+    # ── Earlier seasons in AI context ──────────────────────────────────────
+    # The assistants and tips get this season's edibles in full and earlier seasons as a short
+    # summary; the assistants can fetch a past season's full notes with look_up_past_season.
+    PAST_SEASONS_IN_CONTEXT = 3
+
+    def _clip(text, n):
+        text = " ".join(str(text or "").split())
+        return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+    def _last_log_notes(db, entry_ids):
+        """{entry id: (date, text)} of each entry's latest growth-log note."""
+        entry_ids = list(entry_ids)
+        if not entry_ids:
+            return {}
+        id_ph = "(" + ",".join(["?"] * len(entry_ids)) + ")"
+        last = {}
+        for row in db.execute(
+            f"SELECT entry_id, photo_date, notes FROM garden_photos"
+            f" WHERE entry_id IN {id_ph} AND notes IS NOT NULL AND notes <> ''"
+            f" ORDER BY photo_date ASC NULLS FIRST, created_at ASC",
+            entry_ids,
+        ).fetchall():
+            last[row["entry_id"]] = (row["photo_date"], row["notes"])
+        return last
+
+    def _past_seasons_text(db, past, user_id, years=PAST_SEASONS_IN_CONTEXT, with_notes=True, with_ids=True):
+        """Summary of earlier seasons from _split_by_season: what grew where, and each plant's last note."""
+        if not past:
+            return ""
+        shown = past[:years]
+        last = _last_log_notes(db, [e["id"] for _, es in shown for e in es]) if with_notes else {}
+        lines = []
+        for year, ents in shown:
+            lines.append(f"  {year}:")
+            for e in sorted(ents, key=lambda e: (e["planted_date"] or "9999", e["plant_name"].lower())):
+                ln = f"    - {'ID ' + str(e['id']) + ': ' if with_ids else ''}{e['plant_name']}"
+                if e.get("variety"):
+                    ln += f" ({e['variety']})"
+                where = ", ".join(x for x in (e.get("zone_name"), e.get("location_name")) if x)
+                if where:
+                    ln += f" in {where}"
+                if e["planted_date"]:
+                    ln += f", planted {e['planted_date']}"
+                if e.get("user_id") is not None and e["user_id"] != user_id:
+                    ln += " [partner's — read only]"
+                note = last.get(e["id"])
+                if note:
+                    ln += f". Last note{' (' + note[0] + ')' if note[0] else ''}: {_clip(note[1], 140)}"
+                lines.append(ln)
+        older = past[years:]
+        if older:
+            lines.append("  Earlier: " + ", ".join(
+                f"{y} ({len(es)} plant{'s' if len(es) != 1 else ''})" for y, es in older))
+        return "\n".join(lines)
+
+    PAST_SEASON_TOOL = {
+        "name": "look_up_past_season",
+        "description": "Full details of edibles from an earlier season: notes, every growth-log entry, where they "
+                       "grew and when they were planted. Earlier seasons are only summarised in your context, so call "
+                       "this before answering questions about a past year (what was planted, what it was fed, how it did).",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "year": {"type": "integer", "description": "The season, e.g. 2026"},
+                "plant_name": {"type": "string", "description": "Optional: only plants whose name or variety contains this"},
+            },
+            "required": ["year"],
+        },
+    }
+
+    def _tool_look_up_past_season(db, user_id, inp):
+        try:
+            year = int(inp.get("year"))
+        except (TypeError, ValueError):
+            return {"error": "year must be a number, e.g. 2026"}
+        this_year = int(_local_today()[:4])
+        ids = _shared_user_ids(db, user_id)
+        ph, args = _in_ids(ids)
+        rows = db.execute(
+            f"SELECT ge.*, yz.name AS zone_name FROM garden_entries ge"
+            f" LEFT JOIN yard_zones yz ON yz.id = ge.zone_id"
+            f" WHERE ge.user_id IN {ph} ORDER BY ge.planted_date ASC NULLS LAST, ge.id ASC",
+            args,
+        ).fetchall()
+        note_years = _entry_note_years(db, [r["id"] for r in rows])
+        found = [r for r in rows if _entry_in_season(r, note_years, year, this_year)]
+        q = (inp.get("plant_name") or "").strip().lower()
+        if q:
+            found = [r for r in found if q in r["plant_name"].lower() or q in (r["variety"] or "").lower()]
+        found = found[:40]
+        if not found:
+            return {"ok": True, "year": year, "plants": [], "note": "Nothing recorded for that season."}
+        logs = {}
+        id_ph = "(" + ",".join(["?"] * len(found)) + ")"
+        for row in db.execute(
+            f"SELECT entry_id, photo_date, notes FROM garden_photos"
+            f" WHERE entry_id IN {id_ph} AND notes IS NOT NULL AND notes <> ''"
+            f" ORDER BY photo_date ASC NULLS LAST, created_at ASC",
+            [r["id"] for r in found],
+        ).fetchall():
+            logs.setdefault(row["entry_id"], []).append(f"{row['photo_date'] or 'undated'}: {_clip(row['notes'], 400)}")
+        plants = []
+        for r in found:
+            item = {"id": r["id"], "plant": r["plant_name"], "done_for_season": bool(r["done_for_season"])}
+            for key, val in (("variety", r["variety"]), ("zone", r["zone_name"]), ("location", r["location_name"]),
+                             ("spot", r["bed_spot"]), ("planted", r["planted_date"]),
+                             ("notes", _clip(r["notes"], 600) if r["notes"] else None)):
+                if val:
+                    item[key] = val
+            if r["user_id"] != user_id:
+                item["partner"] = True
+            if logs.get(r["id"]):
+                item["growth_log"] = logs[r["id"]][-30:]
+            plants.append(item)
+        return {"ok": True, "year": year, "plants": plants}
+
     # ── New-year diary pop-up ───────────────────────────────────────────────
     # On the first visit to Home on each of the first 2 days someone opens the app in a new
     # year, offer last season's diary. Opening it from the pop-up stops it for good.
@@ -4277,7 +4393,8 @@ self.addEventListener('fetch', function(e) {
             id_args,
         ).fetchall()
 
-        # ── Edibles (current season) ────────────────────────────────────────
+        # ── Edibles: the same season rule as the Edibles page. This season also keeps plants
+        # from earlier years not marked done (still growing) and plants with no dates. ──
         edibles = db.execute(
             f"""SELECT ge.id, ge.plant_name, ge.variety, ge.location_type, ge.location_name,
                        ge.planted_date, ge.planting_method, ge.notes, ge.zone_id,
@@ -4287,16 +4404,12 @@ self.addEventListener('fetch', function(e) {
                 FROM garden_entries ge
                 LEFT JOIN yard_zones yz ON yz.id = ge.zone_id
                 WHERE ge.user_id IN {ph}
-                AND (
-                    (ge.planted_date >= ? AND ge.planted_date < ?)
-                    OR ge.id IN (
-                        SELECT DISTINCT entry_id FROM garden_photos
-                        WHERE photo_date >= ? AND photo_date < ? AND entry_id IS NOT NULL
-                    )
-                )
                 ORDER BY ge.zone_id NULLS LAST, ge.plant_name ASC, ge.variety ASC NULLS LAST""",
-            id_args + [season_start, season_end, season_start, season_end],
+            id_args,
         ).fetchall()
+        _note_years = _entry_note_years(db, [e["id"] for e in edibles])
+        _this_year = int(_local_today()[:4])
+        edibles = [e for e in edibles if _entry_in_season(e, _note_years, year, _this_year)]
 
         # ── Growth log for those edibles ────────────────────────────────────
         growth_log = {}
@@ -6182,6 +6295,9 @@ self.addEventListener('fetch', function(e) {
             ORDER BY CASE WHEN ge.planted_date IS NULL THEN 1 ELSE 0 END, ge.planted_date DESC""",
             id_args,
         ).fetchall()
+        # This season in full; earlier seasons as a summary (look_up_past_season has the rest).
+        entries, past_seasons = _split_by_season(db, entries, int(today[:4]))
+        past_text = _past_seasons_text(db, past_seasons, user_id)
 
         zones = db.execute(
             f"SELECT id, name, description FROM yard_zones WHERE user_id IN {ph} ORDER BY name ASC",
@@ -6231,7 +6347,7 @@ self.addEventListener('fetch', function(e) {
                 lines.append(ln)
             entries_text = "\n".join(lines)
         else:
-            entries_text = "  (no entries yet)"
+            entries_text = "  (nothing this season yet)" if past_text else "  (no entries yet)"
 
         zones_text = "\n".join(
             f"  - {z['name']} (ID {z['id']})" + (f": {z['description']}" if z.get("description") else "")
@@ -6240,14 +6356,17 @@ self.addEventListener('fetch', function(e) {
         beds_text = _beds_context_text(db, ids)
         system = (
             f"You are a concise assistant for an edible garden tracker. Today is {today}.\n\n"
-            f"Current garden entries (includes notes, log entries, location types, dates, and yard zone):\n{entries_text}\n\n"
-            f"Available yard zones:\n{zones_text}\n\n"
+            f"This season's garden entries (includes notes, log entries, location types, dates, and yard zone):\n{entries_text}\n\n"
+            + (f"Earlier seasons (summary only; call look_up_past_season for their full notes and logs):\n{past_text}\n\n" if past_text else "")
+            + f"Available yard zones:\n{zones_text}\n\n"
             + (f"Beds and containers (an entry is in a bed when its Location name matches the bed in the same zone):\n{beds_text}\n\n" if beds_text else "")
             +
             "Answer questions using all the information provided above — notes and log entries contain details like "
             "soil amendments, fertilizers, observations, and other specifics the user has recorded. "
             "If the answer is in the notes or logs, use it. Only say you don't know something if it genuinely "
-            "isn't recorded anywhere in the data above. "
+            "isn't recorded anywhere in the data above or in look_up_past_season. "
+            "Earlier seasons are only summarised: when the user asks about a past year, call look_up_past_season first. "
+            "When the user names a plant without a year, they mean this season's unless they say otherwise. "
             "Help the user add plants, add notes, update details, assign or change yard zones, mark plants done for the season, or answer questions about their garden. "
             "Use set_done_for_season when the user says plants are finished for the year (harvested out, pulled, died back); pass every matching entry in one call. "
             "You can edit beds and containers: use update_beds to set type, size, sun exposure or soil/amendments "
@@ -6330,6 +6449,7 @@ self.addEventListener('fetch', function(e) {
             },
             _DONE_FOR_SEASON_TOOL,
             *_BED_TOOLS,
+            PAST_SEASON_TOOL,
         ]
 
         messages = list(history) + [{"role": "user", "content": message}]
@@ -6519,6 +6639,9 @@ self.addEventListener('fetch', function(e) {
                             result = _tool_add_bed_note(db, user_id, inp)
                             changed = changed or "ok" in result
 
+                        elif block.name == "look_up_past_season":
+                            result = _tool_look_up_past_season(db, user_id, inp)
+
                         else:
                             result = {"error": f"Unknown tool: {block.name}"}
                     except Exception as exc:
@@ -6573,7 +6696,7 @@ self.addEventListener('fetch', function(e) {
 
         # Gather edible garden entries
         entries = db.execute(
-            f"""SELECT ge.plant_name, ge.variety, ge.planted_date, ge.notes,
+            f"""SELECT ge.id, ge.user_id, ge.plant_name, ge.variety, ge.planted_date, ge.notes,
                        ge.location_type, ge.location_name, yz.name AS zone_name,
                        ge.done_for_season
                 FROM garden_entries ge
@@ -6596,6 +6719,10 @@ self.addEventListener('fetch', function(e) {
 
         if not entries and not lib_plants:
             return None  # nothing to tip on
+        # Tips are about this season; last season only matters for rotation and planning.
+        entries, past_seasons = _split_by_season(db, entries, int(today_str[:4]))
+        last_season = _past_seasons_text(db, past_seasons, user_id, years=1, with_notes=False, with_ids=False)
+        last_season = "\n".join(l for l in last_season.splitlines() if not l.startswith("  Earlier:"))
 
         edible_lines = []
         for e in entries:
@@ -6626,7 +6753,8 @@ self.addEventListener('fetch', function(e) {
         return (
             f"Today is {today_str}. Location: {user_location or "not set (give advice that holds in most temperate climates, and say when timing depends on the region)"}.\n\n"
             f"This gardener is actively growing:\n{plants_block}"
-            f"{already_seen}\n\n"
+            + (f"\n\nLast season they grew (finished; use only for crop rotation and planning, not care tips):\n{last_season}" if last_season else "")
+            + f"{already_seen}\n\n"
             "Give 2-3 practical gardening tips for exactly this moment in the growing season. "
             "Plants marked 'done for season' have finished producing — focus tips on what comes next for those (bed cleanup, soil prep, cover cropping, succession planting). "
             "For plants still actively growing, focus on what to do this week: harvest timing, extending the season, ripening, pruning, protecting from first frost, etc. "
@@ -7209,6 +7337,9 @@ self.addEventListener('fetch', function(e) {
                 ORDER BY CASE WHEN ge.planted_date IS NULL THEN 1 ELSE 0 END, ge.planted_date DESC""",
             id_args,
         ).fetchall()
+        # This season in full; earlier seasons as a summary (look_up_past_season has the rest).
+        entries, past_seasons = _split_by_season(db, entries, int(today[:4]))
+        past_text = _past_seasons_text(db, past_seasons, user_id)
         growth_notes: dict = {}
         if entries:
             eids = [e["id"] for e in entries]
@@ -7258,7 +7389,7 @@ self.addEventListener('fetch', function(e) {
                 edible_lines.append(ln)
             edibles_text = "\n".join(edible_lines)
         else:
-            edibles_text = "  (none yet)"
+            edibles_text = "  (nothing this season yet)" if past_text else "  (none yet)"
 
         # ── Zones ─────────────────────────────────────────────────────────────
         zones = db.execute(
@@ -7354,12 +7485,15 @@ self.addEventListener('fetch', function(e) {
         system = (
             f"You are a comprehensive garden assistant for GardenPal. Today is {today}.\n"
             + (f"The user's location: {user_location}\n" if user_location else "")
-            + f"\n=== EDIBLES (tracked plants) ===\n{edibles_text}\n"
+            + f"\n=== EDIBLES THIS SEASON (tracked plants) ===\n{edibles_text}\n"
+            + (f"\n=== EDIBLES IN EARLIER SEASONS (summary only; call look_up_past_season for full notes and logs) ===\n{past_text}\n" if past_text else "")
             + f"\n=== YARD ZONES ===\n{zones_text}\n"
             + (f"\n=== BEDS & CONTAINERS (an edible is in a bed when its Location matches the bed in the same zone) ===\n{beds_text}\n" if beds_text else "")
             + f"\n=== ORNAMENTALS (library + yard placements) ===\n{ornamentals_text}\n"
             + suggestion_text + "\n"
             "You can answer questions about any plant across both edibles and ornamentals. "
+            "Earlier seasons' edibles are only summarised: when the user asks about a past year, call look_up_past_season first. "
+            "When the user names an edible without a year, they mean this season's unless they say otherwise. "
             "You can also act: add notes, update edible entries, change zones, mark edibles done for the season, save ornamental notes, add new plants to the ornamentals library, and update watering and fertilization dates. "
             "Use set_done_for_season when the user says edibles are finished for the year (harvested out, pulled, died back); pass every matching entry in one call. "
             "You can edit beds and containers: use update_beds to set type, size, sun exposure or soil/amendments "
@@ -7640,6 +7774,7 @@ self.addEventListener('fetch', function(e) {
             },
             _DONE_FOR_SEASON_TOOL,
             *_BED_TOOLS,
+            PAST_SEASON_TOOL,
         ]
 
         messages = list(history) + [{"role": "user", "content": _with_tip_context(message, tip)}]
@@ -8324,6 +8459,9 @@ self.addEventListener('fetch', function(e) {
                         elif block.name == "add_bed_note":
                             result = _tool_add_bed_note(db, user_id, inp)
                             changed = changed or "ok" in result
+
+                        elif block.name == "look_up_past_season":
+                            result = _tool_look_up_past_season(db, user_id, inp)
 
                         else:
                             result = {"error": "Unknown tool"}

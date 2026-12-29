@@ -37,10 +37,23 @@ def two_seasons(db, user_id):
 class TestDiaryYears:
     def test_defaults_to_this_year(self, user_client, db):
         two_seasons(db, user_client.user["id"])
+        db.run("UPDATE garden_entries SET done_for_season = 1 WHERE plant_name = 'Zucchini'")
         page = on(user_client, "2027-01-05").get("/export/diary").data.decode()
         assert "Edibles — 2027 Season" in page
         assert "Snap pea" in page and "Zucchini" not in page
         assert "Brandywine tomato" in page, "a 2026 plant with a 2027 note is still part of 2027"
+
+    def test_plants_not_marked_done_carry_into_this_season(self, user_client, db):
+        uid = user_client.user["id"]
+        add_edible(db, uid, "Garlic", "2026-10-20")                     # overwintering, never marked done
+        done = add_edible(db, uid, "Squash", "2026-06-01")
+        db.run("UPDATE garden_entries SET done_for_season = 1 WHERE id = ?", (done,))
+        db.run("INSERT INTO garden_entries (user_id, plant_name, created_at) VALUES (?, 'Mint', '2026-04-01T09:00:00')",
+               (uid,))  # no dates
+        this_year = on(user_client, "2027-01-05").get("/export/diary").data.decode()
+        assert "Garlic" in this_year and "Mint" in this_year and "Squash" not in this_year
+        last_year = user_client.get("/export/diary?year=2026").data.decode()
+        assert "Garlic" in last_year and "Squash" in last_year and "Mint" not in last_year
 
     def test_past_season_shows_only_that_year(self, user_client, db):
         two_seasons(db, user_client.user["id"])
