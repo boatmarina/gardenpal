@@ -180,6 +180,8 @@ table.zones-table .zone-name {
   {% if entry.last_fertilized_date %}<span>Fertilized {{ entry.last_fertilized_date | planted_date }}{% if entry.last_fertilizer_type %} ({{ entry.last_fertilizer_type }}){% endif %}</span>{% endif %}
 </div>
 {% if entry.notes %}<div class="edible-notes">{{ entry.notes }}</div>{% endif %}
+{% set verdict = plant_again_map.get(entry.id) if plant_again_map is defined else none %}
+{% if verdict %}<div class="plant-again" style="font-size:8.5pt;margin:3px 0"><strong style="color:{{ {'yes': '#2E7D32', 'maybe': '#8A5A00', 'no': '#A33A1C'}.get(verdict.key, '#444') }}">Plant again: {{ verdict.answer }}</strong>{% if verdict.note %} — {{ verdict.note }}{% endif %}</div>{% endif %}
 
 {% set log = growth_log.get(entry.id, []) %}
 {% set done_date = done_season_dates.get(entry.plant_name | lower, '') if done_season_dates is defined else '' %}

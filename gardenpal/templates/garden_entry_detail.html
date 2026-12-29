@@ -135,6 +135,27 @@
       </span>
     </button>
 
+    <!-- Asked after marking the plant done from this page -->
+    <div id="plant-again-panel" class="plant-again-panel" hidden
+         style="margin-top:10px;padding:12px 14px;border:1px solid var(--border);border-radius:10px;background:var(--bg)">
+      <p style="margin:0;font-size:0.88rem;font-weight:600">Would you plant {{ entry.plant_name }} again?</p>
+      <div class="plant-again-choices" role="radiogroup" aria-label="Would you plant {{ entry.plant_name }} again?" style="margin-top:8px">
+        {% for key, label in [('yes', 'Yes'), ('maybe', 'Maybe'), ('no', 'No')] %}
+        <label class="plant-again-choice plant-again-choice-{{ key }}">
+          <input type="radio" name="plant_again" value="{{ key }}" {% if plant_again and plant_again.key == key %}checked{% endif %}>
+          <span>{{ label }}</span>
+        </label>
+        {% endfor %}
+      </div>
+      <input type="text" id="plant-again-note" class="plant-again-note-input" maxlength="500"
+             placeholder="Why? e.g. great yield, no blight" value="{{ plant_again.note if plant_again else '' }}">
+      <div style="display:flex;gap:8px;margin-top:10px;align-items:center">
+        <button type="button" class="button" id="plant-again-save" style="font-size:0.8rem;padding:7px 16px">Save</button>
+        <button type="button" class="button button-secondary" id="plant-again-skip" style="font-size:0.8rem;padding:7px 16px">Not now</button>
+        <span id="plant-again-msg" style="font-size:0.78rem;color:var(--muted)"></span>
+      </div>
+    </div>
+
     <div id="fert-section" style="border-top:1px solid var(--border);margin:16px -20px 0"{% if entry.done_for_season %} hidden{% endif %}>
       <!-- Fertilization section header (non-interactive, just label) -->
       <div style="display:flex;align-items:center;gap:8px;padding:11px 16px 6px">
@@ -595,10 +616,36 @@ function insertGrowthEntry(el, dateStr) {
     fetch('/garden/' + doneBtn.dataset.entryId + '/toggle-done', {method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}})
       .then(function(r) { return r.json(); })
       .then(function(data) {
-        if (data.ok) applyDoneState(data.done_for_season === 1);
+        if (data.ok) {
+          applyDoneState(data.done_for_season === 1);
+          var ask = document.getElementById('plant-again-panel');
+          if (ask) ask.hidden = data.done_for_season !== 1;
+        }
         doneBtn.disabled = false;
       })
       .catch(function() { doneBtn.disabled = false; });
+  });
+})();
+(function() {
+  var panel = document.getElementById('plant-again-panel');
+  if (!panel) return;
+  var msg = document.getElementById('plant-again-msg');
+  document.getElementById('plant-again-skip').addEventListener('click', function() { panel.hidden = true; });
+  document.getElementById('plant-again-save').addEventListener('click', function() {
+    var picked = panel.querySelector('input[name="plant_again"]:checked');
+    if (!picked) { msg.textContent = 'Choose Yes, Maybe or No.'; return; }
+    var btn = this;
+    btn.disabled = true;
+    msg.textContent = '';
+    fetch('/garden/{{ entry.id }}/plant-again', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+      body: JSON.stringify({answer: picked.value, note: document.getElementById('plant-again-note').value})
+    }).then(function(r) { return r.json(); }).then(function(data) {
+      btn.disabled = false;
+      if (data.ok) { window.location.reload(); }   // shows the note in the growth log
+      else { msg.textContent = data.error || 'Could not save — try again.'; }
+    }).catch(function() { btn.disabled = false; msg.textContent = 'Could not save — try again.'; });
   });
 })();
 (function() {

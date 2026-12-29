@@ -88,7 +88,7 @@
   </header>
   {% if pretend_date %}
   <div id="pretend-banner" class="pretend-banner" role="status">
-    <span>Admin test: pretending it's <strong>{{ pretend_date | planted_date }}, {{ pretend_date[:4] }}</strong>. Anything you add or change uses this date.</span>
+    <span>Admin test: pretending it's <strong>{{ pretend_date | full_date }}</strong>. Anything you add or change uses this date.</span>
     <form method="post" action="{{ url_for('admin_pretend_date') }}" style="margin:0">
       <input type="hidden" name="action" value="off">
       <input type="hidden" name="from" value="{{ request.path }}">

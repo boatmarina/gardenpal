@@ -309,7 +309,7 @@ def create_app() -> Flask:
         {
             "version": "2027-01-a",
             "title": "Ready for a new season",
-            "body": "Edibles now shows one season at a time: use the Season picker at the top to look back at last year. Beds show what's growing this season, with what grew there before listed underneath. Your diary keeps every season too: pick the year at the top of the diary, or open past seasons from Settings.",
+            "body": "Wrap up last season from the card on Home: mark what's finished in one go (perennials and fall garlic are left growing) and note whether you'd plant each one again. Edibles now shows one season at a time: use the Season picker at the top to look back at last year. Beds show what's growing this season, with what grew there before listed underneath. Your diary keeps every season too, with your plant-again notes: pick the year at the top of the diary, or open past seasons from Settings.",
             "draft": True,
         },
         {
@@ -436,6 +436,14 @@ def create_app() -> Flask:
             return d.strftime("%B %-d")
         except Exception:
             return str(date_str)
+
+    @app.template_filter("full_date")
+    def full_date_filter(date_str):
+        """'Jun 1, 2026'."""
+        try:
+            return date.fromisoformat(str(date_str)[:10]).strftime("%b %-d, %Y")
+        except Exception:
+            return str(date_str or "")
 
     @app.template_filter("planted_date")
     def planted_date_filter(date_str):
@@ -1249,6 +1257,7 @@ self.addEventListener('fetch', function(e) {
             ff_weather=True,
             today=today,
             diary_prompt_year=_diary_prompt_due(db, user_id, ids, today),
+            wrapup=_wrapup_due(db, user_id, ids, int(today[:4])),
         )
 
     @app.route("/weather/data")
@@ -3826,7 +3835,8 @@ self.addEventListener('fetch', function(e) {
             diary_activity = db.execute(
                 "SELECT al.action, al.item_name, al.logged_at, u.username"
                 " FROM activity_log al JOIN users u ON u.id = al.user_id"
-                " WHERE al.action IN ('diary_opened', 'diary_print', 'diary_prompt_shown', 'edibles_past_season')"
+                " WHERE al.action IN ('diary_opened', 'diary_print', 'diary_prompt_shown', 'edibles_past_season',"
+                " 'season_wrapup_opened', 'season_wrapup_done', 'season_wrapup_dismissed', 'plant_again')"
                 " ORDER BY al.logged_at DESC LIMIT 200"
             ).fetchall()
             bed_activity = db.execute(
@@ -4166,7 +4176,7 @@ self.addEventListener('fetch', function(e) {
         id_ph = "(" + ",".join(["?"] * len(entry_ids)) + ")"
         for row in db.execute(
             f"SELECT DISTINCT entry_id, substr(photo_date, 1, 4) AS y FROM garden_photos"
-            f" WHERE entry_id IN {id_ph} AND photo_date IS NOT NULL",
+            f" WHERE entry_id IN {id_ph} AND photo_date IS NOT NULL AND plant_again IS NULL",
             entry_ids,
         ).fetchall():
             if (row["y"] or "").isdigit():
@@ -4199,6 +4209,85 @@ self.addEventListener('fetch', function(e) {
                 before.setdefault(max(_entry_years(e, note_years)), []).append(e)
         return current, sorted(before.items(), reverse=True)
 
+    # ── Would I plant it again? ────────────────────────────────────────────
+    # Saved as a growth-log note ("Would plant again: Yes — great yield") with the answer also
+    # in garden_photos.plant_again, one per plant. It doesn't place a plant in a season.
+    PLANT_AGAIN = {"yes": "Yes", "maybe": "Maybe", "no": "No"}
+
+    def _plant_again_map(db, entry_ids):
+        """{entry id: {"answer", "note", "date"}} for plants with a would-plant-again answer."""
+        entry_ids = list(entry_ids)
+        if not entry_ids:
+            return {}
+        id_ph = "(" + ",".join(["?"] * len(entry_ids)) + ")"
+        found = {}
+        for row in db.execute(
+            f"SELECT id, entry_id, plant_again, notes, photo_date FROM garden_photos"
+            f" WHERE entry_id IN {id_ph} AND plant_again IS NOT NULL ORDER BY created_at ASC, id ASC",
+            entry_ids,
+        ).fetchall():
+            text = row["notes"] or ""
+            note = text.split(" — ", 1)[1] if " — " in text else ""
+            found[row["entry_id"]] = {"answer": PLANT_AGAIN.get(row["plant_again"], row["plant_again"]),
+                                      "key": row["plant_again"], "note": note, "date": row["photo_date"]}
+        return found
+
+    def _save_plant_again(db, user_id, entry, answer, note):
+        """Record (or replace) a plant's would-plant-again answer. Callers check access and commit."""
+        note = " ".join((note or "").split())[:500]
+        text = f"Would plant again: {PLANT_AGAIN[answer]}" + (f" — {note}" if note else "")
+        existing = db.execute(
+            "SELECT id FROM garden_photos WHERE entry_id = ? AND plant_again IS NOT NULL ORDER BY id DESC",
+            (entry["id"],),
+        ).fetchone()
+        if existing:
+            db.execute("UPDATE garden_photos SET plant_again = ?, notes = ? WHERE id = ?", (answer, text, existing["id"]))
+        else:
+            db.execute(
+                "INSERT INTO garden_photos (entry_id, user_id, photo_date, notes, plant_again, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (entry["id"], user_id, _local_today(), text, answer, datetime.utcnow().isoformat(timespec="seconds")),
+            )
+        _log_activity(db, user_id, "plant_again", f"{entry['plant_name']}: {PLANT_AGAIN[answer]}")
+
+    # ── End-of-season wrap-up ──────────────────────────────────────────────
+    # In a new season, Home offers to wrap up plants from earlier seasons still marked growing.
+    def _wrapup_candidates(db, ids, this_year):
+        """Plants not marked done whose planting and notes are all from before this season,
+        each with `stays` ('perennial', 'overwinters' or None) from the name."""
+        from gardenpal.edible_kinds import stays_in_ground
+        ph, id_args = _in_ids(ids)
+        rows = db.execute(
+            f"SELECT ge.id, ge.user_id, ge.plant_name, ge.variety, ge.planted_date, ge.location_name,"
+            f" ge.done_for_season, yz.name AS zone_name"
+            f" FROM garden_entries ge LEFT JOIN yard_zones yz ON yz.id = ge.zone_id"
+            f" WHERE ge.user_id IN {ph} AND (ge.done_for_season IS NULL OR ge.done_for_season = 0)"
+            f" ORDER BY ge.planted_date ASC NULLS LAST, lower(ge.plant_name) ASC",
+            id_args,
+        ).fetchall()
+        note_years = _entry_note_years(db, [r["id"] for r in rows])
+        found = []
+        for r in rows:
+            years = _entry_years(r, note_years)
+            if years and max(years) < this_year:
+                found.append({**r._data, "stays": stays_in_ground(r["plant_name"], r["variety"], r["planted_date"]),
+                              "last_year": max(years)})
+        return found
+
+    def _wrapup_due(db, user_id, ids, this_year):
+        """{"year", "count"} for the Home card, or None."""
+        try:
+            row = db.execute("SELECT wrapup_dismissed FROM users WHERE id = ?", (user_id,)).fetchone()
+            if row and row["wrapup_dismissed"] == str(this_year):
+                return None
+            found = _wrapup_candidates(db, ids, this_year)
+            if not found:
+                return None
+            return {"year": max(e["last_year"] for e in found), "count": len(found)}
+        except Exception:
+            db.rollback()
+            return None
+
     # ── Earlier seasons in AI context ──────────────────────────────────────
     # The assistants and tips get this season's edibles in full and earlier seasons as a short
     # summary; the assistants can fetch a past season's full notes with look_up_past_season.
@@ -4217,7 +4306,7 @@ self.addEventListener('fetch', function(e) {
         last = {}
         for row in db.execute(
             f"SELECT entry_id, photo_date, notes FROM garden_photos"
-            f" WHERE entry_id IN {id_ph} AND notes IS NOT NULL AND notes <> ''"
+            f" WHERE entry_id IN {id_ph} AND notes IS NOT NULL AND notes <> '' AND plant_again IS NULL"
             f" ORDER BY photo_date ASC NULLS FIRST, created_at ASC",
             entry_ids,
         ).fetchall():
@@ -4229,7 +4318,9 @@ self.addEventListener('fetch', function(e) {
         if not past:
             return ""
         shown = past[:years]
-        last = _last_log_notes(db, [e["id"] for _, es in shown for e in es]) if with_notes else {}
+        shown_ids = [e["id"] for _, es in shown for e in es]
+        last = _last_log_notes(db, shown_ids) if with_notes else {}
+        again = _plant_again_map(db, shown_ids) if with_notes else {}
         lines = []
         for year, ents in shown:
             lines.append(f"  {year}:")
@@ -4247,6 +4338,11 @@ self.addEventListener('fetch', function(e) {
                 note = last.get(e["id"])
                 if note:
                     ln += f". Last note{' (' + note[0] + ')' if note[0] else ''}: {_clip(note[1], 140)}"
+                verdict = again.get(e["id"])
+                if verdict:
+                    ln += f". Would plant again: {verdict['answer']}"
+                    if verdict["note"]:
+                        ln += f" ({_clip(verdict['note'], 100)})"
                 lines.append(ln)
         older = past[years:]
         if older:
@@ -4300,6 +4396,7 @@ self.addEventListener('fetch', function(e) {
             [r["id"] for r in found],
         ).fetchall():
             logs.setdefault(row["entry_id"], []).append(f"{row['photo_date'] or 'undated'}: {_clip(row['notes'], 400)}")
+        again = _plant_again_map(db, [r["id"] for r in found])
         plants = []
         for r in found:
             item = {"id": r["id"], "plant": r["plant_name"], "done_for_season": bool(r["done_for_season"])}
@@ -4312,6 +4409,9 @@ self.addEventListener('fetch', function(e) {
                 item["partner"] = True
             if logs.get(r["id"]):
                 item["growth_log"] = logs[r["id"]][-30:]
+            if again.get(r["id"]):
+                item["would_plant_again"] = again[r["id"]]["answer"] + (
+                    f" ({again[r['id']]['note']})" if again[r["id"]]["note"] else "")
             plants.append(item)
         return {"ok": True, "year": year, "plants": plants}
 
@@ -4365,7 +4465,7 @@ self.addEventListener('fetch', function(e) {
         found = {this_year}
         for sql in (
             f"SELECT DISTINCT substr(planted_date, 1, 4) AS y FROM garden_entries WHERE user_id IN {ph}",
-            f"SELECT DISTINCT substr(photo_date, 1, 4) AS y FROM garden_photos WHERE user_id IN {ph}",
+            f"SELECT DISTINCT substr(photo_date, 1, 4) AS y FROM garden_photos WHERE user_id IN {ph} AND plant_again IS NULL",
             f"SELECT DISTINCT substr(note_date, 1, 4) AS y FROM plant_notes WHERE user_id IN {ph}",
         ):
             for row in db.execute(sql, id_args).fetchall():
@@ -4423,6 +4523,7 @@ self.addEventListener('fetch', function(e) {
                     WHERE gp.entry_id IN {eid_ph}
                     AND (gp.image_path IS NOT NULL OR (gp.notes IS NOT NULL AND gp.notes != ''))
                     AND (gp.photo_date IS NULL OR gp.photo_date < ?)
+                    AND gp.plant_again IS NULL
                     ORDER BY gp.photo_date ASC NULLS LAST, gp.created_at ASC""",
                 eids + [season_end],
             ).fetchall():
@@ -4510,6 +4611,7 @@ self.addEventListener('fetch', function(e) {
             tags_map=tags_map,
             orn_zones=orn_zones,
             plant_notes_map=plant_notes_map,
+            plant_again_map=_plant_again_map(db, [e["id"] for e in edibles]),
         )
 
     @app.route("/export/diary")
@@ -5071,6 +5173,7 @@ self.addEventListener('fetch', function(e) {
         log_items += [{"kind": "bed", **bn} for bn in bed_notes]
         log_items.sort(key=lambda item: item["date"] or "", reverse=True)
         return render_template("garden_entry_detail.html", entry=entry, photos=photos, today=today,
+                               plant_again=_plant_again_map(db, [entry["id"]]).get(entry["id"]),
                                log_items=log_items, entry_bed=entry_bed,
                                last_fertilized=last_fertilized, next_fertilization=next_fertilization,
                                fert_deadline=fert_deadline, ff_fert=ff_fert,
@@ -5391,6 +5494,81 @@ self.addEventListener('fetch', function(e) {
                                next_fertilization=next_fertilization,
                                today=_today, fert_deadline=_fert_deadline,
                                plant_names=plant_names, plant_varieties=plant_varieties)
+
+    @app.route("/garden/wrap-up", methods=["GET", "POST"])
+    @login_required
+    def garden_wrapup():
+        """Review plants from earlier seasons still marked growing: mark the finished ones done
+        and say whether you'd plant each again."""
+        db = get_db()
+        user_id = g.user["id"]
+        ids = _shared_user_ids(db, user_id)
+        this_year = int(_local_today()[:4])
+        candidates = _wrapup_candidates(db, ids, this_year)
+        if request.method == "POST":
+            by_id = {e["id"]: e for e in candidates}
+            done_n = kept_n = again_n = 0
+            for e in candidates:
+                eid = e["id"]
+                if request.form.get(f"done_{eid}") == "1":
+                    _set_done_for_season(db, user_id, eid, e["plant_name"], True)
+                    done_n += 1
+                else:
+                    kept_n += 1
+                answer = (request.form.get(f"again_{eid}") or "").strip().lower()
+                if answer in PLANT_AGAIN:
+                    _save_plant_again(db, user_id, e, answer, request.form.get(f"again_note_{eid}"))
+                    again_n += 1
+            db.execute("UPDATE users SET wrapup_dismissed = ? WHERE id = ?", (str(this_year), user_id))
+            if by_id:
+                _log_activity(db, user_id, "season_wrapup_done",
+                              f"{done_n} done, {kept_n} kept growing, {again_n} plant-again answers")
+            db.commit()
+            if done_n and kept_n:
+                flash(f"Marked {done_n} done for the season. {kept_n} kept growing into {this_year}.")
+            elif done_n:
+                flash(f"Marked {done_n} done for the season. Ready for {this_year}!")
+            else:
+                flash(f"All {kept_n} kept growing into {this_year}.")
+            return redirect(url_for("dashboard"))
+        _log_activity(db, user_id, "season_wrapup_opened", str(len(candidates)))
+        db.commit()
+        finished = [e for e in candidates if not e["stays"]]
+        staying = [e for e in candidates if e["stays"]]
+        from gardenpal.edible_kinds import REASONS
+        return render_template("garden_wrapup.html", finished=finished, staying=staying, reasons=REASONS,
+                               this_year=this_year, again=_plant_again_map(db, [e["id"] for e in candidates]),
+                               season_label=str(max((e["last_year"] for e in candidates), default=this_year - 1)))
+
+    @app.route("/garden/wrap-up/dismiss", methods=["POST"])
+    @login_required
+    def garden_wrapup_dismiss():
+        db = get_db()
+        db.execute("UPDATE users SET wrapup_dismissed = ? WHERE id = ?", (_local_today()[:4], g.user["id"]))
+        _log_activity(db, g.user["id"], "season_wrapup_dismissed", _local_today()[:4])
+        db.commit()
+        if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+            return jsonify(ok=True)
+        return redirect(url_for("dashboard"))
+
+    @app.route("/garden/<int:entry_id>/plant-again", methods=["POST"])
+    @login_required
+    def garden_plant_again(entry_id):
+        db = get_db()
+        ids = _shared_user_ids(db, g.user["id"])
+        ph, id_args = _in_ids(ids)
+        entry = db.execute(
+            f"SELECT id, plant_name FROM garden_entries WHERE id = ? AND user_id IN {ph}", [entry_id] + id_args
+        ).fetchone()
+        if entry is None:
+            return jsonify(error="not found"), 404
+        data = request.get_json(silent=True) or request.form
+        answer = str(data.get("answer") or "").strip().lower()
+        if answer not in PLANT_AGAIN:
+            return jsonify(error="Choose Yes, Maybe or No."), 400
+        _save_plant_again(db, g.user["id"], entry, answer, data.get("note"))
+        db.commit()
+        return jsonify(ok=True, **_plant_again_map(db, [entry_id])[entry_id])
 
     @app.route("/garden/<int:entry_id>/toggle-done", methods=["POST"])
     @login_required
@@ -9354,6 +9532,8 @@ def init_db():
         ("users",           "garden_tips_generated_at",        "TEXT"),
         ("users",           "diary_prompt",                    "TEXT"),
         ("users",           "pretend_date",                    "TEXT"),
+        ("users",           "wrapup_dismissed",                "TEXT"),
+        ("garden_photos",   "plant_again",                     "TEXT"),
         ("plants",          "user_id",                         "INTEGER"),
         ("plants",          "scientific_name",                 "TEXT"),
         ("plants",          "lookup_query",                    "TEXT"),

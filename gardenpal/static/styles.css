@@ -1765,3 +1765,30 @@ button.tag-chip-close:hover { opacity: 1; }
   white-space: nowrap;
   cursor: pointer;
 }
+
+/* End-of-season wrap-up (Home card + /garden/wrap-up) and "Plant again?" */
+.wrapup-card { padding: 14px 16px; margin-bottom: 16px; display: flex; align-items: center; gap: 12px; }
+.wrapup-card-text { flex: 1; min-width: 0; }
+.wrapup-card-title { font-size: 0.92rem; font-weight: 600; margin-bottom: 2px; }
+.wrapup-card-sub { font-size: 0.8rem; color: var(--muted); line-height: 1.45; }
+.wrapup-card-close { flex-shrink: 0; align-self: flex-start; background: none; border: none; cursor: pointer; color: var(--muted); font-size: 1.2rem; line-height: 1; padding: 0 2px; }
+.wrap-group-head { padding: 12px 16px 10px; }
+.wrap-group-title { display: block; font-size: 0.65rem; font-weight: 700; letter-spacing: 0.13em; text-transform: uppercase; color: var(--muted); }
+.wrap-group-sub { display: block; font-size: 0.76rem; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+.wrap-row { border-top: 1px solid var(--border); padding: 11px 16px 12px; }
+.wrap-row-top { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: inherit; font-weight: inherit; letter-spacing: normal; text-transform: none; color: var(--fg); flex-direction: row; }
+.wrap-variety { font-weight: 400; color: var(--muted); }
+.wrap-reason { display: inline-block; margin-left: 6px; font-size: 0.66rem; font-weight: 700; padding: 0 6px; border-radius: 4px; background: #EEF3EC; color: var(--green-mid); border: 1px solid #C9D8C4; vertical-align: 1px; }
+.wrap-done { flex-shrink: 0; display: flex; align-items: center; gap: 5px; font-size: 0.78rem; font-weight: 600; color: var(--muted); }
+.wrap-done input { width: 20px; height: 20px; margin: 0; accent-color: var(--green-mid); }
+.plant-again-ask { display: flex; align-items: center; gap: 10px; margin-top: 9px; flex-wrap: wrap; }
+.plant-again-q { font-size: 0.78rem; color: var(--muted); }
+.plant-again-choices { display: flex; gap: 6px; }
+.plant-again-choice { position: relative; display: inline-flex; flex-direction: row; cursor: pointer; font-size: inherit; letter-spacing: normal; text-transform: none; font-weight: inherit; }
+.plant-again-choice input { position: absolute; opacity: 0; pointer-events: none; }
+.plant-again-choice span { display: inline-block; padding: 5px 13px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg); font-size: 0.8rem; font-weight: 600; color: var(--fg); }
+.plant-again-choice input:focus-visible + span { outline: 2px solid var(--green-mid); outline-offset: 2px; }
+.plant-again-choice-yes input:checked + span { background: #E8F5E9; border-color: #66BB6A; color: #2E7D32; }
+.plant-again-choice-maybe input:checked + span { background: #FFF8E1; border-color: #FFCA28; color: #8A5A00; }
+.plant-again-choice-no input:checked + span { background: #FBE9E7; border-color: #FF8A65; color: #A33A1C; }
+.plant-again-note-input { width: 100%; box-sizing: border-box; margin-top: 8px; font-size: 16px; }

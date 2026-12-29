@@ -227,6 +227,12 @@ body {
   color: #8A7A6A;
 }
 .edible-meta-item { display: flex; align-items: center; gap: 4px; }
+.plant-again { margin-top: 6px; font-size: 0.8rem; line-height: 1.45; }
+.plant-again-badge { display: inline-block; font-size: 0.68rem; font-weight: 700; padding: 1px 7px; border-radius: 4px; margin-right: 6px; border: 1px solid; }
+.plant-again-yes .plant-again-badge { background: #E8F5E9; color: #2E7D32; border-color: #A5D6A7; }
+.plant-again-maybe .plant-again-badge { background: #FFF8E1; color: #8A5A00; border-color: #FFE082; }
+.plant-again-no .plant-again-badge { background: #FBE9E7; color: #A33A1C; border-color: #FFAB91; }
+.plant-again-note { color: #6B5D4F; }
 .edible-notes {
   font-size: 0.82rem;
   color: #402E22;
@@ -925,6 +931,13 @@ document.addEventListener('click', function(e) {
             </div>
             {% if entry.notes %}
             <div class="edible-notes">{{ entry.notes }}</div>
+            {% endif %}
+            {% set verdict = plant_again_map.get(entry.id) %}
+            {% if verdict %}
+            <div class="plant-again plant-again-{{ verdict.key }}">
+              <span class="plant-again-badge">Plant again: {{ verdict.answer }}</span>
+              {% if verdict.note %}<span class="plant-again-note">{{ verdict.note }}</span>{% endif %}
+            </div>
             {% endif %}
           </div>
           {% if log or (entry.done_for_season and done_date) %}

@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% from '_plant_icons.html' import plant_icon %}
+{% block title %}Wrap up {{ season_label }} · GardenPal{% endblock %}
+
+{% macro wrap_row(e, ticked) %}
+  {% set verdict = again.get(e.id) %}
+  <div class="wrap-row" data-entry-id="{{ e.id }}">
+    <label class="wrap-row-top">
+      <span style="flex-shrink:0">{{ plant_icon(e.plant_name, 26) }}</span>
+      <span style="flex:1;min-width:0">
+        <span class="bed-row-name">{{ e.plant_name }}{% if e.variety %} <span class="wrap-variety">{{ e.variety }}</span>{% endif %}</span>
+        <span class="bed-row-meta">
+          {%- set where = [e.zone_name, e.location_name] | select | join(', ') -%}
+          {{ where }}{% if where and e.planted_date %} · {% endif %}{% if e.planted_date %}planted {{ e.planted_date | full_date }}{% endif %}
+          {%- if e.stays %}<span class="wrap-reason">{{ reasons[e.stays] }}</span>{% endif %}
+        </span>
+      </span>
+      <span class="wrap-done">
+        <input type="checkbox" name="done_{{ e.id }}" value="1" {% if ticked %}checked{% endif %} aria-label="{{ e.plant_name }} is done for the season">
+        <span>Done</span>
+      </span>
+    </label>
+    <div class="plant-again-ask">
+      <span class="plant-again-q">Plant again?</span>
+      <div class="plant-again-choices" role="radiogroup" aria-label="Would you plant {{ e.plant_name }} again?">
+        {% for key, label in [('yes', 'Yes'), ('maybe', 'Maybe'), ('no', 'No')] %}
+        <label class="plant-again-choice plant-again-choice-{{ key }}">
+          <input type="radio" name="again_{{ e.id }}" value="{{ key }}" {% if verdict and verdict.key == key %}checked{% endif %}>
+          <span>{{ label }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </div>
+    <input type="text" class="plant-again-note-input" name="again_note_{{ e.id }}" maxlength="500"
+           placeholder="Why? e.g. great yield, no blight" value="{{ verdict.note if verdict else '' }}"
+           {% if not verdict %}hidden{% endif %}>
+  </div>
+{% endmacro %}
+
+{% block content %}
+  <a href="{{ url_for('dashboard') }}" class="back-btn">
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M19 12H5M12 5l-7 7 7 7"/></svg>
+    Home
+  </a>
+
+  <section class="panel" style="margin-bottom:16px">
+    <h2 style="margin:0 0 6px">Wrap up {{ season_label }}</h2>
+    {% if finished or staying %}
+    <p class="muted" style="font-size:0.86rem;line-height:1.55;margin:0">
+      These plants are still marked as growing. Tick the ones that are finished: they stop getting watering
+      and fertilizing reminders and stay in the season they grew in. Anything left unticked carries on into {{ this_year }}.
+      You can also note whether you'd grow each one again.
+    </p>
+    {% else %}
+    <p class="muted" style="font-size:0.86rem;line-height:1.55;margin:0">Nothing left to wrap up. Everything from earlier seasons is marked done.</p>
+    {% endif %}
+  </section>
+
+  {% if finished or staying %}
+  <form method="post" id="wrapup-form">
+    {% if finished %}
+    <div class="card" id="wrapup-finished" style="padding:0;overflow:hidden;margin-bottom:16px">
+      <div class="wrap-group-head">
+        <span class="wrap-group-title">Probably finished</span>
+        <span class="wrap-group-sub">{{ finished | length }} plant{{ 's' if finished | length != 1 }}</span>
+      </div>
+      {% for e in finished %}{{ wrap_row(e, true) }}{% endfor %}
+    </div>
+    {% endif %}
+
+    {% if staying %}
+    <div class="card" id="wrapup-staying" style="padding:0;overflow:hidden;margin-bottom:16px">
+      <div class="wrap-group-head">
+        <span class="wrap-group-title">Probably still in the ground</span>
+        <span class="wrap-group-sub">Perennials and fall plantings usually carry on. Tick any that are gone.</span>
+      </div>
+      {% for e in staying %}{{ wrap_row(e, false) }}{% endfor %}
+    </div>
+    {% endif %}
+
+    <button type="submit" class="button" id="wrapup-save" style="width:100%">Save wrap-up</button>
+  </form>
+  <form method="post" action="{{ url_for('garden_wrapup_dismiss') }}" style="margin-top:8px">
+    <button type="submit" class="button button-secondary" id="wrapup-skip" style="width:100%">Skip for this year</button>
+  </form>
+  {% endif %}
+
+  <script>
+  (function() {
+    document.querySelectorAll('.wrap-row').forEach(function(row) {
+      var note = row.querySelector('.plant-again-note-input');
+      row.querySelectorAll('.plant-again-choice input').forEach(function(radio) {
+        radio.addEventListener('change', function() { note.hidden = false; });
+      });
+    });
+  })();
+  </script>
+{% endblock %}

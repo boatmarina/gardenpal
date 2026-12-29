@@ -67,6 +67,27 @@
   </div>
   {% endif %}
 
+  {% if wrapup %}
+  <!-- End-of-season wrap-up: plants from earlier seasons still marked growing -->
+  <div id="wrapup-card" class="card wrapup-card">
+    <div class="wrapup-card-text">
+      <div class="wrapup-card-title">Wrap up your {{ wrapup.year }} garden</div>
+      <div class="wrapup-card-sub">{{ wrapup.count }} plant{{ 's are' if wrapup.count != 1 else ' is' }} still marked as growing. Mark what's finished and note what you'd grow again.</div>
+      <a href="{{ url_for('garden_wrapup') }}" id="wrapup-open" class="button" style="display:inline-block;margin-top:10px;font-size:0.8rem;padding:7px 16px;text-decoration:none">Review</a>
+    </div>
+    <button type="button" id="wrapup-dismiss" class="wrapup-card-close" aria-label="Not this year">×</button>
+  </div>
+  <script>
+  (function() {
+    var card = document.getElementById('wrapup-card');
+    document.getElementById('wrapup-dismiss').addEventListener('click', function() {
+      card.remove();
+      fetch('{{ url_for("garden_wrapup_dismiss") }}', {method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}}).catch(function() {});
+    });
+  })();
+  </script>
+  {% endif %}
+
   <!-- Home garden assistant -->
   <div id="home-chat-card" class="card" style="padding:0;margin-bottom:20px;overflow:hidden">
     <button id="home-chat-toggle" type="button" aria-expanded="true" aria-controls="home-chat-panel"

@@ -522,3 +522,17 @@ class TestAIContextBySeason:
         assert "Zucchini (Black Beauty) in Bed A" in last
         assert "Bush beans" not in prompt            # two seasons ago
         assert "ID " not in last and "powdery" not in last
+
+
+def test_assistant_summary_includes_plant_again(user_client, db, fake_ai):
+    from tests.test_diary import add_edible, on
+    eid = add_edible(db, user_client.user["id"], "Zucchini", "2026-06-01", [("2026-08-01", "Huge plants")])
+    db.run("UPDATE garden_entries SET done_for_season = 1 WHERE id = ?", (eid,))
+    on(user_client, "2026-09-01")
+    user_client.post(f"/garden/{eid}/plant-again", json={"answer": "no", "note": "too much"})
+    on(user_client, "2027-04-05")
+    fake_ai.script += [reply("", tool_call("look_up_past_season", year=2026), stop="tool_use"), reply("Done.")]
+    user_client.post("/api/home-chat", json={"message": "what should I grow again?"})
+    summary = fake_ai.calls[0]["system"].split("EARLIER SEASONS", 1)[1]
+    assert "Last note (2026-08-01): Huge plants. Would plant again: No (too much)" in summary
+    assert "would_plant_again': 'No (too much)'" in tool_results(fake_ai.calls[1])[0]

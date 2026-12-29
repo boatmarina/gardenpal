@@ -418,7 +418,7 @@
     <section class="panel" style="margin-bottom:16px">
       <h2 style="margin-bottom:4px">Diary &amp; seasons usage</h2>
       <p class="muted" style="font-size:0.83rem;margin-bottom:14px">
-        Every time a user opened the diary (and which season), tapped Print / Share, was shown the new-year pop-up, or looked at a past season in Edibles — last 200 entries.
+        Every time a user opened the diary (and which season), tapped Print / Share, was shown the new-year pop-up, looked at a past season in Edibles, used the season wrap-up, or answered “plant again?” — last 200 entries.
       </p>
       {% if diary_activity %}
         <div style="max-height:300px;overflow-y:auto;display:flex;flex-direction:column;gap:4px">
@@ -426,6 +426,10 @@
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:var(--bg);border:1px solid var(--border);border-radius:var(--r-md)">
             {% if row.action == 'diary_opened' %}
             <span style="font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#F3E5F5;color:#6A1B9A;border:1px solid #CE93D8;white-space:nowrap;flex-shrink:0">📖 opened</span>
+            {% elif row.action in ('season_wrapup_opened', 'season_wrapup_done', 'season_wrapup_dismissed') %}
+            <span style="font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#FFF3E0;color:#7A3E00;border:1px solid #FFCC80;white-space:nowrap;flex-shrink:0">🧺 wrap-up {{ {'season_wrapup_opened': 'opened', 'season_wrapup_done': 'saved', 'season_wrapup_dismissed': 'skipped'}[row.action] }}</span>
+            {% elif row.action == 'plant_again' %}
+            <span style="font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#F3E5F5;color:#6A1B9A;border:1px solid #CE93D8;white-space:nowrap;flex-shrink:0">🌱 plant again</span>
             {% elif row.action == 'edibles_past_season' %}
             <span style="font-size:0.68rem;font-weight:700;padding:1px 6px;border-radius:4px;background:#E8F5E9;color:#2E7D32;border:1px solid #A5D6A7;white-space:nowrap;flex-shrink:0">🗓 past season in Edibles</span>
             {% elif row.action == 'diary_prompt_shown' %}

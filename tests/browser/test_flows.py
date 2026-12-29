@@ -1117,3 +1117,50 @@ def test_admin_pretend_date_shows_the_new_season(logged_in, db):
     assert page.locator("#pretend-banner").count() == 0
     assert "/garden" in page.url and page.locator("#season-year").count() == 0
     assert page.js_errors == []
+
+
+def test_season_wrapup_and_plant_again(logged_in, db):
+    import datetime as _dt
+    page = logged_in
+    for name, planted in (("Zucchini", "2026-06-01"), ("Garlic", "2026-10-20"), ("Rhubarb", "2025-04-01")):
+        page.api.post("/garden/new", data={"plant_name": name, "planted_date": planted})
+    page.clock.set_system_time(_dt.datetime(2027, 1, 4, 9, 0))
+    page.goto("/garden")   # sets the local-date cookie
+    page.goto("/")
+    close = page.locator("#diary-prompt-later")
+    if close.count():
+        close.click()
+    card = page.locator("#wrapup-card")
+    assert card.is_visible() and "Wrap up your 2026 garden" in card.inner_text()
+    card.screenshot(path="test-results/wrapup-card.png")
+
+    page.click("#wrapup-open")
+    page.wait_for_url("**/garden/wrap-up")
+    finished, staying = page.locator("#wrapup-finished"), page.locator("#wrapup-staying")
+    assert "Zucchini" in finished.inner_text()
+    assert "Garlic" in staying.inner_text() and "Rhubarb" in staying.inner_text()
+    row = finished.locator(".wrap-row").first
+    assert row.locator(".plant-again-note-input").is_hidden()
+    row.locator(".plant-again-choice-no").click()
+    assert row.locator(".plant-again-note-input").is_visible()
+    row.locator(".plant-again-note-input").fill("Too much zucchini")
+    page.screenshot(path="test-results/wrapup-page.png", full_page=True)
+    staying.screenshot(path="test-results/wrapup-staying.png")
+    page.click("#wrapup-save")
+    page.wait_for_selector("text=Marked 1 done for the season. 2 kept growing into 2027.")
+    assert page.locator("#wrapup-card").count() == 0
+
+    # On a plant's page, the question comes after marking it done there.
+    garlic = db.one("SELECT id FROM garden_entries WHERE plant_name = 'Garlic'")
+    page.goto(f"/garden/{garlic['id']}")
+    panel = page.locator("#plant-again-panel")
+    assert panel.is_hidden()
+    page.click("#done-season-btn")
+    panel.wait_for(state="visible")
+    panel.locator(".plant-again-choice-yes").click()
+    page.fill("#plant-again-note", "Huge bulbs")
+    panel.screenshot(path="test-results/plant-again-panel.png")
+    with page.expect_navigation():
+        page.click("#plant-again-save")
+    assert page.get_by_text("Would plant again: Yes — Huge bulbs").first.is_visible()
+    assert page.js_errors == []

@@ -257,3 +257,9 @@ class TestPretendDate:
         add_edible(db, db.one("SELECT id FROM users WHERE username = 'neighbour'")["id"], "Kale", "2026-05-10")
         page = other.get("/").data.decode()
         assert 'id="pretend-banner"' not in page and 'id="diary-prompt"' not in page
+
+
+def test_pretend_banner_shows_the_full_date_for_any_year(user_client, db):
+    db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
+    user_client.post("/admin/pretend-date", data={"pretend_date": "2024-03-05"})
+    assert "pretending it's <strong>Mar 5, 2024</strong>" in user_client.get("/").data.decode()
