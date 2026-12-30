@@ -309,7 +309,7 @@ def create_app() -> Flask:
         {
             "version": "2027-01-a",
             "title": "Ready for a new season",
-            "body": "Wrap up last season from the card on Home: mark what's finished in one go (perennials and fall garlic are left growing) and note whether you'd plant each one again. Edibles now shows one season at a time: use the Season picker at the top to look back at last year. Beds show what's growing this season, with what grew there before listed underneath. Your diary keeps every season too, with your plant-again notes: pick the year at the top of the diary, or open past seasons from Settings.",
+            "body": "As your first frost nears, a card on Home helps you wrap up the season: mark what's finished in one go (perennials and fall garlic are left growing) and note whether you'd plant each one again. Edibles now shows one season at a time: use the Season picker at the top to look back at last year. Beds show what's growing this season, with what grew there before listed underneath. Your diary keeps every season too, with your plant-again notes: pick the year at the top of the diary, or open past seasons from Settings.",
             "draft": True,
         },
         {
@@ -1257,7 +1257,7 @@ self.addEventListener('fetch', function(e) {
             ff_weather=True,
             today=today,
             diary_prompt_year=_diary_prompt_due(db, user_id, ids, today),
-            wrapup=_wrapup_due(db, user_id, ids, int(today[:4])),
+            wrapup=_wrapup_due(db, user_id, ids, today),
         )
 
     @app.route("/weather/data")
@@ -4251,11 +4251,78 @@ self.addEventListener('fetch', function(e) {
         _log_activity(db, user_id, "plant_again", f"{entry['plant_name']}: {PLANT_AGAIN[answer]}")
 
     # ── End-of-season wrap-up ──────────────────────────────────────────────
-    # In a new season, Home offers to wrap up plants from earlier seasons still marked growing.
-    def _wrapup_candidates(db, ids, this_year):
-        """Plants not marked done whose planting and notes are all from before this season,
-        each with `stays` ('perennial', 'overwinters' or None) from the name."""
+    # Two chances a year to mark finished plants done and say what you'd grow again:
+    #  • fall: from about 2 weeks before the typical first frost where the user gardens
+    #    (from the cached weather history), for this season's plants still marked growing;
+    #  • new year: plants from earlier seasons still marked growing.
+    # Either card only appears while some plant the catalog thinks is finished is still
+    # marked growing. users.wrapup_dismissed holds "fall:2026" / "new:2027" once saved or skipped.
+    WRAPUP_RECENT_DAYS = 45
+    WRAPUP_FALLBACK_START = (10, 15)       # no location or weather yet (northern hemisphere)
+    WRAPUP_NO_FROST_START = (11, 15)       # places where it rarely freezes
+    WRAPUP_SOUTH_START = (4, 15)           # southern hemisphere autumn
+
+    def _typical_first_frost(db, user_id, this_year):
+        """(month, day) of the median first fall frost over the cached weather years,
+        'none' where most years have no frost, 'south' in the southern hemisphere, or None."""
+        geo = db.execute("SELECT lat FROM weather_geocache WHERE user_id = ?", (user_id,)).fetchone()
+        if geo and geo["lat"] is not None and geo["lat"] < 0:
+            return "south"
+        days, frostless = [], 0
+        for row in db.execute(
+            "SELECT year, data_json FROM weather_cache WHERE user_id = ? AND year < ?", (user_id, this_year)
+        ).fetchall():
+            try:
+                first = json.loads(row["data_json"])["frost"]["first_fall"]
+            except Exception:
+                continue
+            if first:
+                d = date.fromisoformat(first[:10])
+                days.append((d.month, d.day))
+            else:
+                frostless += 1
+        if len(days) + frostless < 3:
+            return None
+        if frostless > len(days):
+            return "none"
+        days.sort()
+        return days[len(days) // 2]
+
+    def _this_years_first_frost(db, user_id, this_year):
+        row = db.execute("SELECT data_json FROM weather_cache WHERE user_id = ? AND year = ?",
+                         (user_id, this_year)).fetchone()
+        try:
+            first = json.loads(row["data_json"])["frost"]["first_fall"] if row else None
+            return date.fromisoformat(first[:10]) if first else None
+        except Exception:
+            return None
+
+    def _wrapup_fall_start(db, user_id, this_year):
+        """(date the fall wrap-up starts, typical first frost date or None, southern hemisphere?)."""
+        frost = _typical_first_frost(db, user_id, this_year)
+        typical = None
+        if frost == "south":
+            start = date(this_year, *WRAPUP_SOUTH_START)
+        elif frost == "none":
+            start = date(this_year, *WRAPUP_NO_FROST_START)
+        elif frost:
+            typical = date(this_year, *frost)
+            start = max(date(this_year, 9, 1), min(typical - timedelta(days=14), date(this_year, 12, 1)))
+        else:
+            start = date(this_year, *WRAPUP_FALLBACK_START)
+        early = _this_years_first_frost(db, user_id, this_year) if frost != "south" else None
+        if early and early < start:
+            start = early   # an early frost this year
+        return start, typical, frost == "south"
+
+    def _wrapup_state(db, user_id, ids, today_str):
+        """What the wrap-up covers today: {"phase", "season", "start", "typical_frost", "candidates"}.
+        Each candidate has `stays`: 'perennial', 'overwinters', 'recent' or None (probably finished)."""
         from gardenpal.edible_kinds import stays_in_ground
+        today = date.fromisoformat(today_str)
+        this_year = today.year
+        start, typical, south = _wrapup_fall_start(db, user_id, this_year)
+        phase = "fall" if today >= start else "new"
         ph, id_args = _in_ids(ids)
         rows = db.execute(
             f"SELECT ge.id, ge.user_id, ge.plant_name, ge.variety, ge.planted_date, ge.location_name,"
@@ -4269,21 +4336,39 @@ self.addEventListener('fetch', function(e) {
         found = []
         for r in rows:
             years = _entry_years(r, note_years)
-            if years and max(years) < this_year:
-                found.append({**r._data, "stays": stays_in_ground(r["plant_name"], r["variety"], r["planted_date"]),
-                              "last_year": max(years)})
-        return found
+            if phase == "fall":
+                if not _entry_in_season(r, note_years, this_year, this_year):
+                    continue
+            elif not years or max(years) >= this_year:
+                continue
+            stays = stays_in_ground(r["plant_name"], r["variety"], r["planted_date"])
+            if not stays and r["planted_date"]:
+                try:
+                    if (today - date.fromisoformat(str(r["planted_date"])[:10])).days < WRAPUP_RECENT_DAYS:
+                        stays = "recent"
+                except ValueError:
+                    pass
+            found.append({**r._data, "stays": stays, "last_year": max(years) if years else this_year})
+        season = this_year if phase == "fall" else max((e["last_year"] for e in found), default=this_year - 1)
+        return {"phase": phase, "season": season, "start": start, "typical_frost": typical, "south": south,
+                "candidates": found, "key": f"{phase}:{this_year}"}
 
-    def _wrapup_due(db, user_id, ids, this_year):
-        """{"year", "count"} for the Home card, or None."""
+    def _wrapup_due(db, user_id, ids, today_str):
+        """The Home card's details, or None: only while a plant the catalog thinks is finished
+        is still marked growing, and not after this phase's wrap-up was saved or skipped."""
         try:
+            state = _wrapup_state(db, user_id, ids, today_str)
             row = db.execute("SELECT wrapup_dismissed FROM users WHERE id = ?", (user_id,)).fetchone()
-            if row and row["wrapup_dismissed"] == str(this_year):
+            dismissed = (row["wrapup_dismissed"] or "") if row else ""
+            if dismissed.isdigit():
+                dismissed = f"new:{dismissed}"     # stored before the fall wrap-up existed
+            if dismissed == state["key"]:
                 return None
-            found = _wrapup_candidates(db, ids, this_year)
-            if not found:
+            if state["south"] and state["phase"] == "new":
+                return None     # January is mid-summer there: only the autumn wrap-up
+            if not any(e["stays"] is None for e in state["candidates"]):
                 return None
-            return {"year": max(e["last_year"] for e in found), "count": len(found)}
+            return {**state, "count": len(state["candidates"])}
         except Exception:
             db.rollback()
             return None
@@ -5498,15 +5583,16 @@ self.addEventListener('fetch', function(e) {
     @app.route("/garden/wrap-up", methods=["GET", "POST"])
     @login_required
     def garden_wrapup():
-        """Review plants from earlier seasons still marked growing: mark the finished ones done
-        and say whether you'd plant each again."""
+        """Review plants still marked growing: mark the finished ones done and say whether
+        you'd plant each again. In the fall this covers this season; otherwise earlier ones."""
         db = get_db()
         user_id = g.user["id"]
         ids = _shared_user_ids(db, user_id)
-        this_year = int(_local_today()[:4])
-        candidates = _wrapup_candidates(db, ids, this_year)
+        today = _local_today()
+        this_year = int(today[:4])
+        state = _wrapup_state(db, user_id, ids, today)
+        candidates = state["candidates"]
         if request.method == "POST":
-            by_id = {e["id"]: e for e in candidates}
             done_n = kept_n = again_n = 0
             for e in candidates:
                 eid = e["id"]
@@ -5519,33 +5605,40 @@ self.addEventListener('fetch', function(e) {
                 if answer in PLANT_AGAIN:
                     _save_plant_again(db, user_id, e, answer, request.form.get(f"again_note_{eid}"))
                     again_n += 1
-            db.execute("UPDATE users SET wrapup_dismissed = ? WHERE id = ?", (str(this_year), user_id))
-            if by_id:
+            db.execute("UPDATE users SET wrapup_dismissed = ? WHERE id = ?", (state["key"], user_id))
+            if candidates:
                 _log_activity(db, user_id, "season_wrapup_done",
-                              f"{done_n} done, {kept_n} kept growing, {again_n} plant-again answers")
+                              f"{done_n} done, {kept_n} kept growing, {again_n} plant-again answers ({state['phase']})")
             db.commit()
+            carry = f"kept growing into {this_year}" if state["phase"] == "new" else "still growing"
             if done_n and kept_n:
-                flash(f"Marked {done_n} done for the season. {kept_n} kept growing into {this_year}.")
+                flash(f"Marked {done_n} done for the season. {kept_n} {carry}.")
             elif done_n:
-                flash(f"Marked {done_n} done for the season. Ready for {this_year}!")
+                flash(f"Marked {done_n} done for the season."
+                      + (f" Ready for {this_year}!" if state["phase"] == "new" else ""))
             else:
-                flash(f"All {kept_n} kept growing into {this_year}.")
+                flash(f"All {kept_n} {carry}.")
             return redirect(url_for("dashboard"))
-        _log_activity(db, user_id, "season_wrapup_opened", str(len(candidates)))
+        _log_activity(db, user_id, "season_wrapup_opened", f"{len(candidates)} plants ({state['phase']})")
         db.commit()
-        finished = [e for e in candidates if not e["stays"]]
-        staying = [e for e in candidates if e["stays"]]
         from gardenpal.edible_kinds import REASONS
-        return render_template("garden_wrapup.html", finished=finished, staying=staying, reasons=REASONS,
-                               this_year=this_year, again=_plant_again_map(db, [e["id"] for e in candidates]),
-                               season_label=str(max((e["last_year"] for e in candidates), default=this_year - 1)))
+        return render_template(
+            "garden_wrapup.html",
+            finished=[e for e in candidates if not e["stays"]],
+            staying=[e for e in candidates if e["stays"]],
+            reasons=REASONS, this_year=this_year, phase=state["phase"],
+            again=_plant_again_map(db, [e["id"] for e in candidates]),
+            season_label=str(state["season"]),
+        )
 
     @app.route("/garden/wrap-up/dismiss", methods=["POST"])
     @login_required
     def garden_wrapup_dismiss():
         db = get_db()
-        db.execute("UPDATE users SET wrapup_dismissed = ? WHERE id = ?", (_local_today()[:4], g.user["id"]))
-        _log_activity(db, g.user["id"], "season_wrapup_dismissed", _local_today()[:4])
+        user_id = g.user["id"]
+        state = _wrapup_state(db, user_id, _shared_user_ids(db, user_id), _local_today())
+        db.execute("UPDATE users SET wrapup_dismissed = ? WHERE id = ?", (state["key"], user_id))
+        _log_activity(db, user_id, "season_wrapup_dismissed", state["key"])
         db.commit()
         if request.headers.get("X-Requested-With") == "XMLHttpRequest":
             return jsonify(ok=True)

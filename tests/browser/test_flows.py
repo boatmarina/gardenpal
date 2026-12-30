@@ -1164,3 +1164,26 @@ def test_season_wrapup_and_plant_again(logged_in, db):
         page.click("#plant-again-save")
     assert page.get_by_text("Would plant again: Yes — Huge bulbs").first.is_visible()
     assert page.js_errors == []
+
+
+def test_fall_wrapup_card(logged_in, db):
+    import datetime as _dt
+    page = logged_in
+    page.api.post("/garden/new", data={"plant_name": "Zucchini", "planted_date": "2026-06-01"})
+    page.api.post("/garden/new", data={"plant_name": "Gooseberries", "planted_date": "2025-04-01"})
+    page.clock.set_system_time(_dt.datetime(2026, 10, 20, 9, 0))
+    page.goto("/garden")   # sets the local-date cookie
+    page.goto("/")
+    if page.locator("#diary-prompt-later").count():      # the 2025 plant offers the 2025 diary first
+        page.click("#diary-prompt-later")
+    card = page.locator("#wrapup-card")
+    assert card.is_visible() and "Wrapping up your 2026 garden?" in card.inner_text()
+    card.screenshot(path="test-results/wrapup-card-fall.png")
+    page.click("#wrapup-open")
+    page.wait_for_url("**/garden/wrap-up")
+    assert "Zucchini" in page.locator("#wrapup-finished").inner_text()
+    assert "Gooseberries" in page.locator("#wrapup-staying").inner_text()
+    page.click("#wrapup-save")
+    page.wait_for_selector("text=Marked 1 done for the season. 1 still growing.")
+    assert page.locator("#wrapup-card").count() == 0
+    assert page.js_errors == []

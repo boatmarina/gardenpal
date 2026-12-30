@@ -48,11 +48,11 @@
     {% if finished or staying %}
     <p class="muted" style="font-size:0.86rem;line-height:1.55;margin:0">
       These plants are still marked as growing. Tick the ones that are finished: they stop getting watering
-      and fertilizing reminders and stay in the season they grew in. Anything left unticked carries on into {{ this_year }}.
+      and fertilizing reminders and stay in the season they grew in. {% if phase == 'fall' %}Anything left unticked stays marked as growing.{% else %}Anything left unticked carries on into {{ this_year }}.{% endif %}
       You can also note whether you'd grow each one again.
     </p>
     {% else %}
-    <p class="muted" style="font-size:0.86rem;line-height:1.55;margin:0">Nothing left to wrap up. Everything from earlier seasons is marked done.</p>
+    <p class="muted" style="font-size:0.86rem;line-height:1.55;margin:0">Nothing left to wrap up. Everything is marked done.</p>
     {% endif %}
   </section>
 
@@ -72,7 +72,7 @@
     <div class="card" id="wrapup-staying" style="padding:0;overflow:hidden;margin-bottom:16px">
       <div class="wrap-group-head">
         <span class="wrap-group-title">Probably still in the ground</span>
-        <span class="wrap-group-sub">Perennials and fall plantings usually carry on. Tick any that are gone.</span>
+        <span class="wrap-group-sub">Perennials, fall plantings and anything planted recently usually carry on. Tick any that are gone.</span>
       </div>
       {% for e in staying %}{{ wrap_row(e, false) }}{% endfor %}
     </div>

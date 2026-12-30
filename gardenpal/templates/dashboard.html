@@ -71,8 +71,15 @@
   <!-- End-of-season wrap-up: plants from earlier seasons still marked growing -->
   <div id="wrapup-card" class="card wrapup-card">
     <div class="wrapup-card-text">
-      <div class="wrapup-card-title">Wrap up your {{ wrapup.year }} garden</div>
-      <div class="wrapup-card-sub">{{ wrapup.count }} plant{{ 's are' if wrapup.count != 1 else ' is' }} still marked as growing. Mark what's finished and note what you'd grow again.</div>
+      {% if wrapup.phase == 'fall' %}
+      <div class="wrapup-card-title">Wrapping up your {{ wrapup.season }} garden?</div>
+      <div class="wrapup-card-sub">
+        {%- if wrapup.typical_frost %}First frost here is usually around {{ wrapup.typical_frost.strftime('%b %-d') }}. {% endif -%}
+        {{ wrapup.count }} plant{{ 's are' if wrapup.count != 1 else ' is' }} still marked as growing. Mark what's finished and note what you'd grow again.</div>
+      {% else %}
+      <div class="wrapup-card-title">Wrap up your {{ wrapup.season }} garden</div>
+      <div class="wrapup-card-sub">{{ wrapup.count }} plant{{ 's are' if wrapup.count != 1 else ' is' }} still marked as growing from last season. Mark what's finished and note what you'd grow again.</div>
+      {% endif %}
       <a href="{{ url_for('garden_wrapup') }}" id="wrapup-open" class="button" style="display:inline-block;margin-top:10px;font-size:0.8rem;padding:7px 16px;text-decoration:none">Review</a>
     </div>
     <button type="button" id="wrapup-dismiss" class="wrapup-card-close" aria-label="Not this year">×</button>

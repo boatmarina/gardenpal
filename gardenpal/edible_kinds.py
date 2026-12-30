@@ -87,4 +87,5 @@ def stays_in_ground(plant_name, variety=None, planted_date=None):
     return None
 
 
-REASONS = {"perennial": "Perennial", "overwinters": "Planted in fall to overwinter"}
+REASONS = {"perennial": "Perennial", "overwinters": "Planted in fall to overwinter",
+           "recent": "Planted recently"}

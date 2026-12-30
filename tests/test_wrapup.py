@@ -67,10 +67,15 @@ class TestWrapUpCard:
         assert 'id="wrapup-card"' in page and "Wrap up your 2026 garden" in page
         assert "4 plants are still marked as growing" in page      # not the done beans, not 2027 peas
 
-    def test_not_during_the_season_or_without_leftovers(self, user_client, db):
+    def test_not_in_summer_or_without_leftovers(self, user_client, db):
         last_season(db, user_client.user["id"])
-        assert b'id="wrapup-card"' not in on(user_client, "2026-11-20").get("/").data
+        assert b'id="wrapup-card"' not in on(user_client, "2026-08-20").get("/").data
         db.run("UPDATE garden_entries SET done_for_season = 1")
+        assert b'id="wrapup-card"' not in on(user_client, "2027-01-04").get("/").data
+
+    def test_a_skip_saved_before_the_fall_wrap_up_still_counts(self, user_client, db):
+        last_season(db, user_client.user["id"])
+        db.run("UPDATE users SET wrapup_dismissed = '2027' WHERE id = ?", (user_client.user["id"],))
         assert b'id="wrapup-card"' not in on(user_client, "2027-01-04").get("/").data
 
     def test_dismiss_hides_it_for_the_year(self, user_client, db):
@@ -112,7 +117,7 @@ class TestWrapUpPage:
         assert notes[ids["tomato"]]["notes"] == "Would plant again: Yes"
         assert ids["garlic"] not in notes
         assert db.one("SELECT item_name FROM activity_log WHERE action = 'season_wrapup_done'")["item_name"] == \
-            "2 done, 2 kept growing, 2 plant-again answers"
+            "2 done, 2 kept growing, 2 plant-again answers (new)"
 
     def test_a_plant_again_note_does_not_move_last_seasons_plant_into_this_one(self, user_client, db):
         ids = last_season(db, user_client.user["id"])
@@ -164,3 +169,101 @@ class TestPlantAgainOnPlantPage:
         on(user_client, "2027-01-04").get("/garden/wrap-up")
         page = user_client.get("/tools").data.decode()
         assert "plant again" in page and "Zucchini: No" in page and "wrap-up opened" in page
+
+
+def frost_history(db, uid, first_falls, this_year=2026):
+    """Cached weather for the years before this_year, with these first fall frost dates."""
+    import json
+    for i, first in enumerate(reversed(first_falls)):
+        year = this_year - 1 - i
+        db.run("INSERT INTO weather_cache (user_id, year, data_json, fetched_at) VALUES (?, ?, ?, ?)",
+               (uid, year, json.dumps({"year": year, "months": [], "frost": {
+                   "last_spring": None, "first_fall": first and f"{year}-{first}"}}), "2026-01-01T00:00:00"))
+
+
+def this_season(db, uid):
+    add_edible(db, uid, "Zucchini", "2026-06-01")
+    add_edible(db, uid, "Rhubarb", "2025-04-01")
+
+
+def card(client, day):
+    page = on(client, day).get("/").data.decode()
+    return page.split('id="wrapup-card"', 1)[1].split("</div>\n  </div>", 1)[0] if 'id="wrapup-card"' in page else None
+
+
+class TestFallWrapUp:
+    def test_starts_two_weeks_before_the_typical_first_frost(self, user_client, db):
+        uid = user_client.user["id"]
+        this_season(db, uid)
+        frost_history(db, uid, ["10-08", "10-12", "10-15", "10-11", "10-20"])   # median Oct 12
+        assert card(user_client, "2026-09-27") is None
+        shown = card(user_client, "2026-09-28")
+        assert "Wrapping up your 2026 garden?" in shown
+        assert "First frost here is usually around Oct 12." in shown and "2 plants are still marked" in shown
+
+    def test_without_weather_it_starts_mid_october(self, user_client, db):
+        this_season(db, user_client.user["id"])
+        assert card(user_client, "2026-10-14") is None
+        shown = card(user_client, "2026-10-15")
+        assert shown and "First frost" not in shown
+
+    def test_where_it_rarely_freezes_it_starts_mid_november(self, user_client, db):
+        uid = user_client.user["id"]
+        this_season(db, uid)
+        frost_history(db, uid, [None, None, "12-20", None, None])
+        assert card(user_client, "2026-11-14") is None
+        assert card(user_client, "2026-11-15")
+
+    def test_an_early_frost_this_year_brings_it_forward(self, user_client, db):
+        uid = user_client.user["id"]
+        this_season(db, uid)
+        frost_history(db, uid, ["10-12"] * 5)
+        frost_history(db, uid, ["09-10"], this_year=2027)       # i.e. 2026's first frost
+        assert card(user_client, "2026-09-09") is None
+        assert card(user_client, "2026-09-11")
+
+    def test_southern_hemisphere_starts_in_april(self, user_client, db):
+        uid = user_client.user["id"]
+        add_edible(db, uid, "Tomato", "2025-11-01", [("2026-02-01", "Ripening")])   # their summer
+        db.run("INSERT INTO weather_geocache (user_id, location_str, lat, lon, display_name, fetched_at)"
+               " VALUES (?, 'Melbourne', -37.8, 145.0, 'Melbourne', '2026-01-01T00:00:00')", (uid,))
+        assert card(user_client, "2026-04-14") is None
+        assert card(user_client, "2026-04-15")
+        assert card(user_client, "2027-01-04") is None       # mid-summer there
+
+    def test_only_shows_when_something_looks_finished(self, user_client, db):
+        uid = user_client.user["id"]
+        add_edible(db, uid, "Rhubarb", "2025-04-01")
+        add_edible(db, uid, "Lettuce", "2026-10-01")          # planted recently
+        assert card(user_client, "2026-10-20") is None
+        page = user_client.get("/garden/wrap-up").data.decode()
+        staying = page.split('id="wrapup-staying"')[1]
+        assert "Lettuce" in staying and "Planted recently" in staying and "Rhubarb" in staying
+
+    def test_fall_page_covers_this_season(self, user_client, db):
+        uid = user_client.user["id"]
+        this_season(db, uid)
+        page = on(user_client, "2026-10-20").get("/garden/wrap-up").data.decode()
+        assert "Wrap up 2026" in page and "stays marked as growing" in page
+        assert "Zucchini" in page.split('id="wrapup-finished"')[1].split('id="wrapup-staying"')[0]
+
+    def test_after_the_fall_wrap_up_january_asks_only_about_likely_finished_plants(self, user_client, db):
+        uid = user_client.user["id"]
+        zucchini = add_edible(db, uid, "Zucchini", "2026-06-01")
+        kale = add_edible(db, uid, "Kale", "2026-05-01")
+        add_edible(db, uid, "Rhubarb", "2025-04-01")
+        on(user_client, "2026-10-20")
+        user_client.post("/garden/wrap-up", data={f"done_{zucchini}": "1"})          # keeps kale and rhubarb
+        assert db.one("SELECT wrapup_dismissed FROM users WHERE id = ?", (uid,))["wrapup_dismissed"] == "fall:2026"
+        assert card(user_client, "2026-11-01") is None
+        shown = card(user_client, "2027-01-04")
+        assert shown and "Wrap up your 2026 garden" in shown                          # kale still marked growing
+        db.run("UPDATE garden_entries SET done_for_season = 1 WHERE id = ?", (kale,))
+        assert card(user_client, "2027-01-05") is None                                # only the perennial is left
+
+    def test_skipping_in_the_fall_does_not_skip_january(self, user_client, db):
+        this_season(db, user_client.user["id"])
+        on(user_client, "2026-10-20")
+        user_client.post("/garden/wrap-up/dismiss", headers=AJAX)
+        assert card(user_client, "2026-12-01") is None
+        assert card(user_client, "2027-01-04")
