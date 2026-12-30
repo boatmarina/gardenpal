@@ -20,7 +20,7 @@ PERENNIALS = (
     "strawberry", "strawberries", "raspberry", "raspberries", "blackberry", "blackberries", "blueberry",
     "blueberries", "boysenberry", "loganberry", "tayberry", "marionberry", "gooseberry", "currant",
     "elderberry", "honeyberry", "haskap", "mulberry", "serviceberry", "saskatoon", "aronia", "lingonberry",
-    "cranberry", "grape", "grapes", "kiwi", "kiwiberry", "hops", "passion fruit", "passionfruit",
+    "cranberry", "grape", "grapes", "grapevine", "kiwi", "kiwiberry", "hops", "passion fruit", "passionfruit",
     # fruit and nut trees
     "apple", "pear", "cherry", "plum", "peach", "nectarine", "apricot", "fig", "quince", "persimmon",
     "pawpaw", "lemon", "lime", "orange", "mandarin", "grapefruit", "kumquat", "citrus", "olive",
@@ -41,12 +41,25 @@ OVERWINTERING = ("garlic", "elephant garlic", "shallot", "shallots", "fava", "br
 _FALL_MONTHS = {8, 9, 10, 11, 12}
 
 
+def _singular(word):
+    if len(word) <= 3:
+        return word
+    if word.endswith("ies"):
+        return word[:-3] + "y"           # gooseberries → gooseberry
+    if word.endswith(("oes", "ches", "shes", "xes")):
+        return word[:-2]                 # tomatoes → tomato, peaches → peach
+    if word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]                 # currants → currant (asparagus stays)
+    return word
+
+
 def _words(text):
-    return " ".join(re.findall(r"[a-z]+", (text or "").lower()))
+    """Lowercase words, each made singular, so plurals match the lists."""
+    return " ".join(_singular(w) for w in re.findall(r"[a-z]+", (text or "").lower()))
 
 
 def _has(name, words, suffix=False):
-    for w in words:
+    for w in (_words(w) for w in words):
         if re.search(r"(?:^| )" + re.escape(w) + r"(?:$| )", name):
             return True
         if suffix and " " not in w and len(w) >= 4 and re.search(r"[a-z]" + re.escape(w) + r"(?:$| )", name):

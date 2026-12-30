@@ -28,6 +28,17 @@ AJAX = {"X-Requested-With": "XMLHttpRequest"}
     ("Lemon basil", None, None, None),
     ("Zucchini", None, "2026-06-01", None),
     ("", None, None, None),
+    # Plurals and compounds (Gooseberries was sorted as "probably finished")
+    ("Gooseberries", None, None, "perennial"),
+    ("Currants", "Red Lake", None, "perennial"),
+    ("Figs", None, None, "perennial"),
+    ("Peaches", None, None, "perennial"),
+    ("Grapevine", None, None, "perennial"),
+    ("Strawberries", None, None, "perennial"),
+    ("Cherry tomatoes", None, None, None),
+    ("Potatoes", None, None, None),
+    ("Bell peppers", None, None, None),
+    ("Asparagus", None, None, "perennial"),
 ])
 def test_stays_in_ground(name, variety, planted, expected):
     assert stays_in_ground(name, variety, planted) == expected
