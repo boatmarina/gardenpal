@@ -4502,9 +4502,10 @@ self.addEventListener('fetch', function(e) {
 
     # ── New-year diary pop-up ───────────────────────────────────────────────
     # On the first visit to Home on each of the first 2 days someone opens the app in a new
-    # year, offer last season's diary. Opening it from the pop-up stops it for good.
+    # year (January to March), offer last season's diary. Opening it from the pop-up stops it for good.
     # users.diary_prompt holds {"year": 2026, "days": ["2027-01-02", ...], "opened": false}.
     DIARY_PROMPT_DAYS = 2
+    DIARY_PROMPT_LAST_MONTH = 3   # only offered January to March
 
     def _diary_prompt_state(db, user_id, year):
         row = db.execute("SELECT diary_prompt FROM users WHERE id = ?", (user_id,)).fetchone()
@@ -4521,6 +4522,8 @@ self.addEventListener('fetch', function(e) {
         try:
             if g.get("real_admin") or g.get("whats_new_entries"):
                 return None  # not while an admin views as someone, and never on top of What's New
+            if int(today[5:7]) > DIARY_PROMPT_LAST_MONTH:
+                return None  # too late in the year to call it "your last season's diary is ready"
             year = int(today[:4]) - 1
             if year not in _diary_years(db, ids, year + 1):
                 return None  # nothing from last season to put in a diary

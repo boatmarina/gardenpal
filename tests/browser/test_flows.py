@@ -1174,8 +1174,7 @@ def test_fall_wrapup_card(logged_in, db):
     page.clock.set_system_time(_dt.datetime(2026, 10, 20, 9, 0))
     page.goto("/garden")   # sets the local-date cookie
     page.goto("/")
-    if page.locator("#diary-prompt-later").count():      # the 2025 plant offers the 2025 diary first
-        page.click("#diary-prompt-later")
+    assert page.locator("#diary-prompt").count() == 0     # last year's diary is only offered Jan-Mar
     card = page.locator("#wrapup-card")
     assert card.is_visible() and "Wrapping up your 2026 garden?" in card.inner_text()
     card.screenshot(path="test-results/wrapup-card-fall.png")

@@ -143,6 +143,13 @@ class TestNewYearPrompt:
         assert state == {"year": 2026, "days": ["2027-01-02", "2027-01-04"], "opened": False}
         assert db.one("SELECT COUNT(*) AS n FROM activity_log WHERE action = 'diary_prompt_shown'")["n"] == 2
 
+    def test_only_offered_in_january_to_march(self, user_client, db):
+        add_edible(db, user_client.user["id"], "Brandywine tomato", "2026-05-10")
+        assert not prompt_shown(user_client, "2027-10-20"), "a first visit in October is too late"
+        assert not prompt_shown(user_client, "2027-04-01")
+        assert prompt_shown(user_client, "2027-03-31")
+        assert db.one("SELECT COUNT(*) AS n FROM activity_log WHERE action = 'diary_prompt_shown'")["n"] == 1
+
     def test_content_links_to_last_seasons_diary_and_explains_settings(self, user_client, db):
         add_edible(db, user_client.user["id"], "Brandywine tomato", "2026-05-10")
         page = on(user_client, "2027-01-02").get("/").data.decode()
