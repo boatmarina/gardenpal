@@ -270,3 +270,13 @@ def test_pretend_banner_shows_the_full_date_for_any_year(user_client, db):
     db.run("UPDATE users SET is_admin = 1 WHERE id = ?", (user_client.user["id"],))
     user_client.post("/admin/pretend-date", data={"pretend_date": "2024-03-05"})
     assert "pretending it's <strong>Mar 5, 2024</strong>" in user_client.get("/").data.decode()
+
+
+def test_new_season_whats_new_shows_once_and_holds_back_the_diary_popup(user_client, db):
+    uid = user_client.user["id"]
+    add_edible(db, uid, "Brandywine tomato", "2026-05-10")
+    db.run("UPDATE users SET whats_new_seen = '2026-12-c' WHERE id = ?", (uid,))
+    first = on(user_client, "2027-01-02").get("/").data.decode()
+    assert "Ready for a new season" in first and 'id="diary-prompt"' not in first
+    second = on(user_client, "2027-01-03").get("/").data.decode()
+    assert "Ready for a new season" not in second and 'id="diary-prompt"' in second

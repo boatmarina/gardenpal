@@ -310,7 +310,7 @@ def create_app() -> Flask:
             "version": "2027-01-a",
             "title": "Ready for a new season",
             "body": "As your first frost nears, a card on Home helps you wrap up the season: mark what's finished in one go (perennials and fall garlic are left growing) and note whether you'd plant each one again. Edibles now shows one season at a time: use the Season picker at the top to look back at last year. Beds show what's growing this season, with what grew there before listed underneath. Your diary keeps every season too, with your plant-again notes: pick the year at the top of the diary, or open past seasons from Settings.",
-            "draft": True,
+            "draft": False,
         },
         {
             "version": "2026-12-c",
@@ -10565,6 +10565,10 @@ def _local_today() -> str:
         local_date = request.cookies.get('gp_local_date', '').strip()
         if local_date and _ISO_DATE_RE.match(local_date):
             return local_date
+        from flask import current_app
+        fixed = current_app.config.get("FIXED_TODAY")   # tests only: keeps the suite off the real calendar
+        if fixed:
+            return fixed
     except RuntimeError:
         pass
     return datetime.utcnow().date().isoformat()

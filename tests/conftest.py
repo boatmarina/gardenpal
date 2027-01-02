@@ -66,6 +66,9 @@ def _reset_database(url):
     conn.close()
 
 
+TEST_TODAY = "2026-12-15"
+
+
 @pytest.fixture(scope="session")
 def app(tmp_path_factory):
     _reset_database(TEST_DATABASE_URL)
@@ -81,6 +84,9 @@ def app(tmp_path_factory):
         TESTING=True,
         SESSION_COOKIE_SECURE=False,
         UPLOAD_FOLDER=str(tmp_path_factory.mktemp("uploads")),
+        # The app's "today" in tests, unless a test sets one (on(), a browser clock, a pretend
+        # date), so results don't change as the real calendar moves into a new season.
+        FIXED_TODAY=TEST_TODAY,
     )
     with application.test_client() as c:
         c.get("/auth/login")  # first request builds the schema

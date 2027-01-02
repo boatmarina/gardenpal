@@ -183,6 +183,11 @@ def page(request, browser, live_server):
 
     context.route("**/*", _local_only)
     pg = context.new_page()
+    # The browser's date (garden.js sends it to the app) starts on the suite's fixed day;
+    # tests that need another day set their own with page.clock.set_system_time().
+    from datetime import datetime as _datetime
+    from tests.conftest import TEST_TODAY
+    pg.clock.set_system_time(_datetime.fromisoformat(TEST_TODAY + "T10:00:00"))
     pg.js_errors = []
     pg.dialogs = []
     def _on_pageerror(e):

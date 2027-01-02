@@ -216,7 +216,7 @@ class TestAdminAndWhatsNew:
     def test_beds_entry_shows_once_to_existing_users(self, app, user_client, db):
         # A brand-new account is marked as having seen the newest entry, so it isn't shown.
         seen = db.one("SELECT whats_new_seen FROM users WHERE id = ?", (user_client.user["id"],))["whats_new_seen"]
-        assert seen == "2026-12-c"
+        assert seen == "2027-01-a"
         assert "Track the beds and containers" not in user_client.get("/").data.decode()
 
         # Anyone who used the app while it was a draft was left at the previous entry: they get it once.
@@ -224,7 +224,7 @@ class TestAdminAndWhatsNew:
         assert "Track the beds and containers" in user_client.get("/").data.decode()
         assert "Track the beds and containers" not in user_client.get("/").data.decode()
         seen = db.one("SELECT whats_new_seen FROM users WHERE id = ?", (user_client.user["id"],))["whats_new_seen"]
-        assert seen == "2026-12-c"
+        assert seen == "2027-01-a"
 
 
 def add_ornamental(client, db, zone, name="Lavender", **extra):

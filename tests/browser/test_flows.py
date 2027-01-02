@@ -1094,6 +1094,7 @@ def test_edibles_season_selector_and_bed_history(logged_in, db):
 
 
 def test_admin_pretend_date_shows_the_new_season(logged_in, db):
+    import datetime as _dt
     page = logged_in
     db.run("UPDATE users SET is_admin = 1 WHERE username = 'tester'")
     page.api.post("/garden/new", data={"plant_name": "Zucchini", "planted_date": "2026-06-01"})
